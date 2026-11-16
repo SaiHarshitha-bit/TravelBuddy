@@ -228,7 +228,8 @@
     const nameInput = document.querySelector('#signupFields input');
     const username = nameInput ? nameInput.value.trim() : '';
     const isSignup = document.getElementById('modalTitle').innerText === "Create Account";
-    const url = isSignup ? 'http://127.0.0.1:5000/api/auth/signup' : 'http://127.0.0.1:5000/api/auth/login';
+    const url = isSignup ? 'https://onrender.com' : 'https://onrender.com';
+
 
     try {
       const response = await fetch(url, {
@@ -1639,8 +1640,8 @@
   if (token && !userId) {
     localStorage.clear();
   }
-
-  // 2. REWIRING THE FORMS
+  
+// REWIRING THE FORMS
   const authBtn = document.getElementById('authSubmit');
   if (authBtn) {
     authBtn.onclick = async (e) => {
@@ -1650,8 +1651,10 @@
       const nameInput = document.querySelector('#signupFields input');
       const username = nameInput ? nameInput.value.trim() : '';
       const isSignup = document.getElementById('modalTitle').innerText === "Create Account";
-      const url = isSignup ? 'http://127.0.0.1:5000/api/auth/signup' : 'http://127.0.0.1:5000/api/auth/login';
+      const url = isSignup ? 'https://onrender.com' : 'https://onrender.com';
       try {
+
+ 
         const response = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
