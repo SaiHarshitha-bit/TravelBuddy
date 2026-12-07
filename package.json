@@ -1,17 +1,15 @@
 {
   "name": "travelbuddy-backend",
   "version": "1.0.0",
-  "description": "TravelBuddy backend server",
   "main": "server.cjs",
   "type": "commonjs",
-  "scripts": {
-    "start": "node server.cjs"
-  },
+  "scripts": { "start": "node server.cjs" },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "express": "^4.19.2",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.0.0"
+    "mongoose": "^8.0.0",
+    "socket.io": "^4.7.5"
   }
 }
