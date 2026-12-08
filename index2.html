@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TravelBuddy – Find your travel companion</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'Inter',sans-serif;background:#f5f9ff;color:#1e2a3e}
+.container{max-width:1280px;margin:0 auto;padding:0 24px}
+header{background:#fff;box-shadow:0 2px 12px rgba(0,0,0,.03);position:sticky;top:0;z-index:100;padding:16px 0;border-bottom:1px solid #e4ecf5}
+.nav-bar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:20px}
+.logo{display:flex;align-items:center;gap:10px}
+.logo-icon{background:linear-gradient(135deg,#0a4b7a,#1e88c9);width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center}
+.logo-icon i{font-size:26px;color:#fff}
+.logo-text h1{font-size:1.7rem;font-weight:700;color:#0a4b7a}
+.logo-text span{font-size:.7rem;font-weight:500;background:#eef4fc;padding:2px 8px;border-radius:30px;color:#1e6f9f}
+.nav-links{display:flex;gap:28px;align-items:center}
+.nav-links a{font-weight:500;color:#2c3e50;cursor:pointer}
+.btn-outline{border:1.5px solid #0a4b7a;padding:8px 20px;border-radius:40px;color:#0a4b7a!important;font-weight:600!important}
+.btn-outline:hover{background:#0a4b7a;color:#fff!important}
+.modal{display:none;position:fixed;z-index:1000;inset:0;background:rgba(0,0,0,.5);backdrop-filter:blur(4px)}
+.modal-content{background:#fff;margin:10% auto;padding:40px;border-radius:24px;width:90%;max-width:400px;position:relative}
+.close-btn{position:absolute;right:20px;top:15px;font-size:24px;cursor:pointer;color:#5a6e7c}
+.modal h2{color:#0a4b7a;margin-bottom:24px;text-align:center}
+.modal input{width:100%;padding:14px;margin-bottom:16px;border:1px solid #cfe2f2;border-radius:12px;font-family:inherit}
+.btn-primary{width:100%;background:#0a4b7a;color:#fff;border:none;padding:14px;border-radius:12px;font-weight:600;cursor:pointer}
+.hero-search{background:linear-gradient(120deg,#cbe6fe,#e3f0ff);border-radius:32px;margin:32px 0 40px;padding:48px 32px;text-align:center}
+.hero-search h2{font-size:2.4rem;color:#0a4b7a;margin-bottom:12px}
+.hero-search p{color:#2c5a7a;margin-bottom:32px}
+.search-card{background:#fff;border-radius:60px;padding:8px 12px;display:inline-flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;box-shadow:0 16px 32px rgba(0,0,0,.08);max-width:700px;width:100%}
+.search-card input,.search-card select{padding:14px 18px;border:none;background:#f8fafc;border-radius:48px;min-width:180px;outline:none;font-family:inherit}
+.search-card button{background:#0a4b7a;border:none;padding:12px 28px;border-radius:40px;color:#fff;font-weight:600;cursor:pointer}
+.section-title{font-size:1.8rem;margin:48px 0 24px;color:#0e3a5a}
+.card-grid{display:flex;flex-wrap:wrap;gap:28px;justify-content:center}
+.buddy-card{background:#fff;border-radius:24px;overflow:hidden;width:280px;box-shadow:0 8px 20px rgba(0,0,0,.05);border:1px solid #e1ecf5}
+.card-img{background:#cfe7ff;height:160px;display:flex;align-items:center;justify-content:center;font-size:3rem;color:#0a4b7a}
+.card-info{padding:18px}
+.card-info h4{font-size:1.2rem;margin-bottom:6px}
+.location{color:#5a6e7c;font-size:.85rem;margin-bottom:12px}
+.tag{background:#eef4fc;padding:4px 10px;border-radius:20px;font-size:.7rem;font-weight:600;color:#0a4b7a;display:inline-block;margin:0 6px 4px 0}
+.connect-small{border:none;margin-top:12px;width:100%;padding:8px;border-radius:30px;font-weight:600;cursor:pointer;background:#2ecc71;color:#fff}
+.contact-bar{background:#fff;border-radius:28px;padding:28px 24px;margin:48px 0 32px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:20px;border:1px solid #cbe0f0}
+.contact-item{display:flex;align-items:center;gap:15px;background:#f7fbfe;padding:10px 22px;border-radius:60px}
+.contact-item i{font-size:1.6rem;color:#0a4b7a}
+.contact-item a{text-decoration:none;font-weight:600;color:#1e2a3e}
+footer{text-align:center;padding:32px 0 28px;border-top:1px solid #cfe2f2;color:#4a627a;margin-top:30px}
+@media(max-width:700px){.search-card{flex-direction:column;background:transparent;box-shadow:none}.search-card input,.search-card select{width:100%;background:#fff;border:1px solid #cfe2f2}.contact-bar{flex-direction:column;align-items:flex-start}}
+/* chat */
+.tb-chat-widget{position:fixed;bottom:20px;right:20px;width:350px;max-width:calc(100% - 40px);height:450px;background:#fff;border-radius:16px;box-shadow:0 12px 36px rgba(0,0,0,.15);display:none;flex-direction:column;z-index:9999;overflow:hidden;border:1px solid #cfe2f2}
+.tb-chat-header{background:#0a4b7a;color:#fff;padding:14px 18px;display:flex;justify-content:space-between;font-weight:600}
+.tb-chat-header span:last-child{cursor:pointer;font-size:22px}
+.tb-chat-messages{flex:1;padding:16px;overflow-y:auto;background:#f5f9ff;display:flex;flex-direction:column;gap:10px}
+.tb-msg-wrapper{display:flex}.tb-msg-sent{justify-content:flex-end}
+.tb-msg-bubble{max-width:75%;padding:10px 14px;border-radius:14px;font-size:.88rem;word-break:break-word;background:#e4ecf5}
+.tb-msg-sent .tb-msg-bubble{background:#0a4b7a;color:#fff}
+.tb-chat-footer{padding:12px;border-top:1px solid #cfe2f2;display:flex;gap:8px;background:#fff}
+.tb-chat-input{flex:1;padding:10px 14px;border:1px solid #cfe2f2;border-radius:20px;outline:none;font-family:inherit}
+.tb-chat-send-btn{background:#0a4b7a;border:none;color:#fff;width:38px;height:38px;border-radius:50%;cursor:pointer}
+/* deck */
+.tb-deck-btn{position:fixed;bottom:20px;left:20px;width:55px;height:55px;background:#0a4b7a;color:#fff;border-radius:50%;display:none;align-items:center;justify-content:center;font-size:24px;box-shadow:0 8px 24px rgba(10,75,122,.3);cursor:pointer;z-index:9997}
+.tb-deck-panel{position:fixed;left:0;top:0;width:440px;max-width:100%;height:100%;background:#fff;box-shadow:6px 0 32px rgba(0,0,0,.12);z-index:9996;display:flex;flex-direction:column;transform:translateX(-100%);transition:transform .3s}
+.tb-deck-panel.open{transform:none}
+.tb-deck-header{background:#0a4b7a;color:#fff;padding:18px 24px;display:flex;justify-content:space-between;align-items:center}
+.tb-deck-header h3{font-size:1.15rem}.tb-deck-close{cursor:pointer;font-size:24px}
+.tb-deck-tabs{display:flex;overflow-x:auto;background:#f7fbfe;border-bottom:1px solid #e4ecf5}
+.tb-deck-tab{padding:12px 18px;font-size:.82rem;font-weight:600;color:#5a6e7c;cursor:pointer;white-space:nowrap;border-bottom:3px solid transparent}
+.tb-deck-tab.active{color:#0a4b7a;border-bottom-color:#0a4b7a;background:#fff}
+.tb-deck-body{flex:1;padding:24px;overflow-y:auto;background:#fafcff}
+.tb-form-group{margin-bottom:16px}
+.tb-form-group label{display:block;font-size:.8rem;font-weight:600;color:#4a627a;margin-bottom:6px}
+.tb-form-group input,.tb-form-group select,.tb-form-group textarea{width:100%;padding:10px 14px;border:1px solid #cfe2f2;border-radius:8px;outline:none;font-family:inherit}
+.tb-btn-primary{background:#0a4b7a;color:#fff;border:none;padding:12px 20px;border-radius:8px;font-weight:600;cursor:pointer;width:100%}
+.tb-card{background:#fff;border:1px solid #e4ecf5;border-radius:12px;padding:16px;margin-bottom:14px}
+.tb-match-score{background:#2ecc71;color:#fff;padding:4px 10px;border-radius:20px;font-size:.75rem;font-weight:700;float:right}
+.tb-feed-header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.tb-feed-avatar{width:38px;height:38px;border-radius:50%;object-fit:cover}
+.tb-group-chat-container{display:flex;flex-direction:column;height:340px;border:1px solid #cfe2f2;border-radius:12px;overflow:hidden}
+.btn-sm{border:none;border-radius:20px;padding:6px 12px;font-size:.75rem;font-weight:600;cursor:pointer;color:#fff;background:#0a4b7a}
+.muted{font-size:.8rem;color:#8fa0b0}
+</style>
+</head>
+<body>
+
+<header><div class="container nav-bar">
+  <div class="logo"><div class="logo-icon"><i class="fas fa-suitcase-rolling"></i></div>
+  <div class="logo-text"><h1>TravelBuddy <span>🧳 companion</span></h1></div></div>
+  <div class="nav-links">
+    <a onclick="openAuth('login')">Login</a>
+    <a onclick="openAuth('signup')" class="btn-outline">Sign up</a>
+  </div>
+</div></header>
+
+<main class="container">
+  <div class="hero-search">
+    <h2>Find a travel buddy, <br>anywhere 🌊</h2>
+    <p>Safe, budget‑friendly &amp; inclusive — explore together</p>
+    <div class="search-card">
+      <input type="text" id="searchDest" placeholder="Where to? (e.g. Bali, Manali, Goa)" value="Goa">
+      <input type="date" id="travelDate">
+      <select id="travelStyle"><option value="budget">Budget friendly</option><option value="mid">Mid range</option><option value="any">Any style</option></select>
+      <button id="searchBtn"><i class="fas fa-search"></i> Search buddies</button>
+    </div>
+  </div>
+  <h2 class="section-title"><i class="fas fa-users"></i> Travelers looking for company</h2>
+  <div class="card-grid" id="companionGrid"></div>
+  <div class="contact-bar">
+    <div class="contact-item"><i class="fas fa-phone-alt"></i><a href="tel:+918328554761">+91 83285 54761</a></div>
+    <div class="contact-item"><i class="fas fa-envelope"></i><a href="mailto:saiharshi2626@gmail.com">saiharshi2626@gmail.com</a></div>
+    <div style="font-size:.85rem;color:#2c7cb6"><i class="fas fa-shield-alt"></i> 24/7 buddy support</div>
+  </div>
+</main>
+
+<div id="authModal" class="modal"><div class="modal-content">
+  <span class="close-btn" onclick="closeAuth()">&times;</span>
+  <h2 id="modalTitle">Welcome Back</h2>
+  <input type="email" id="authEmail" placeholder="Email Address">
+  <input type="password" id="authPassword" placeholder="Password">
+  <div id="signupFields" style="display:none"><input type="text" id="authName" placeholder="Full Name"></div>
+  <button class="btn-primary" id="authSubmit">Continue</button>
+  <p style="text-align:center;font-size:.8rem;margin-top:15px;color:#5a6e7c">Secure login · TravelBuddy Safety</p>
+</div></div>
+
+<footer><div class="container"><p>🌊 TravelBuddy – Ocean Blue edition · Inclusive for all · Budget travel with companions</p><p style="margin-top:12px">📍 Connect · Share costs · Make memories | © 2025 TravelBuddy</p></div></footer>
+
+<script>
+const BASE_URL = 'https://travelbuddy-1-brcc.onrender.com';
+let socket = null, currentChatRecipientId = null, currentRoom = null, registeredUsers = [];
+let isSignupMode = false;
+
+// ---------- helpers ----------
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const short = email => esc(String(email || 'user').split('@')[0]);
+const token = () => localStorage.getItem('token');
+async function api(path, method = 'GET', body) {
+  const opts = { method, headers: { 'Authorization': 'Bearer ' + token() } };
+  if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+  const res = await fetch(BASE_URL + path, opts);
+  let data = null; try { data = await res.json(); } catch {}
+  if (res.status === 401) { handleLogout(true); }
+  return { ok: res.ok, data };
+}
+
+// ---------- auth ----------
+function openAuth(mode) {
+  isSignupMode = mode === 'signup';
+  $('modalTitle').innerText = isSignupMode ? 'Create Account' : 'Welcome Back';
+  $('signupFields').style.display = isSignupMode ? 'block' : 'none';
+  $('authModal').style.display = 'block';
+}
+function closeAuth() { $('authModal').style.display = 'none'; }
+window.onclick = e => { if (e.target === $('authModal')) closeAuth(); };
+
+$('authSubmit').onclick = async (e) => {
+  e.preventDefault();
+  const email = $('authEmail').value.trim(), password = $('authPassword').value, username = $('authName').value.trim();
+  if (!email || !password) return alert('Enter email and password');
+  const btn = $('authSubmit'); btn.disabled = true; btn.innerText = 'Please wait… (server may take ~1 min to wake up)';
+  try {
+    const res = await fetch(BASE_URL + (isSignupMode ? '/api/auth/signup' : '/api/auth/login'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(isSignupMode ? { email, password, username } : { email, password })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      localStorage.setItem('token', data.token);
+      localStorage.setItem('userId', data.user._id);
+      localStorage.setItem('userEmail', data.user.email);
+      localStorage.setItem('isAdmin', data.user.isAdmin ? 'true' : 'false');
+      alert('Welcome to TravelBuddy!');
+      location.reload();
+    } else alert(data.message || 'Authentication failed');
+  } catch (err) {
+    console.error(err);
+    alert('Could not connect to the server. It may be waking up, try again in a minute.');
+  } finally { btn.disabled = false; btn.innerText = 'Continue'; }
+};
+
+function handleLogout(silent) {
+  ['token', 'userId', 'userEmail', 'isAdmin'].forEach(k => localStorage.removeItem(k));
+  if (!silent) alert('Logged out successfully!');
+  location.reload();
+}
+function applyLoggedInUI() {
+  if (!token() || !localStorage.getItem('userId')) return;
+  document.querySelector('.nav-links').innerHTML =
+    `<span style="font-weight:600;color:#0a4b7a"><i class="fas fa-user-circle"></i> ${esc(localStorage.getItem('userEmail'))}</span>
+     <a onclick="handleLogout()" class="btn-outline">Logout</a>`;
+  initSocket();
+  $('tb-deck-toggle').style.display = 'flex';
+}
+
+// ---------- buddies ----------
+const buddies = [
+  { name: "Aarav", age: 27, from: "Delhi", destination: "Goa", budget: "budget", vibe: "beach & cafe hopping", icon: "🏄‍♂️" },
+  { name: "Meera", age: 24, from: "Mumbai", destination: "Goa", budget: "budget", vibe: "yoga & night markets", icon: "🧘‍♀️" },
+  { name: "Rohan", age: 30, from: "Bangalore", destination: "Manali", budget: "mid", vibe: "trekking & homestays", icon: "🏔️" },
+  { name: "Sneha", age: 26, from: "Chennai", destination: "Goa", budget: "budget", vibe: "backpacking hostels", icon: "🎒" },
+  { name: "Kabir", age: 29, from: "Pune", destination: "Kerala", budget: "budget", vibe: "houseboat & culture", icon: "⛵" },
+  { name: "Priya", age: 32, from: "Kolkata", destination: "Himachal", budget: "mid", vibe: "solo & group mix", icon: "🏞️" }
+];
+function renderBuddies(dest = '', style = 'any') {
+  let list = buddies.filter(b => (!dest.trim() || b.destination.toLowerCase().includes(dest.toLowerCase())) && (style === 'any' || b.budget === style));
+  let html = list.map(b => `<div class="buddy-card"><div class="card-img">${b.icon}</div><div class="card-info">
+      <h4>${b.name}, ${b.age}</h4><div class="location"><i class="fas fa-map-marker-alt"></i> ${b.destination} · from ${b.from}</div>
+      <span class="tag">${b.budget === 'budget' ? '💰 Budget friendly' : '✨ Mid range'}</span><span class="tag">🎯 ${b.vibe}</span>
+      <button class="connect-small" data-r="${esc(b.name)}" onclick="sendMessage(this.dataset.r)"><i class="fas fa-comment"></i> Message Now</button></div></div>`).join('');
+  html += registeredUsers.map(u => `<div class="buddy-card" style="border:2px solid #0a4b7a"><div class="card-img">👤</div><div class="card-info">
+      <h4>Verified Traveler</h4><div class="location"><i class="fas fa-envelope"></i> ${esc(u.email)}</div>
+      <button class="connect-small" data-r="${esc(u.email)}" onclick="sendMessage(this.dataset.r)"><i class="fas fa-comment"></i> Message</button></div></div>`).join('');
+  $('companionGrid').innerHTML = html || `<div style="width:100%;text-align:center;padding:40px;background:#eef4fc;border-radius:32px">🤝 No buddies found for "${esc(dest)}". Be the first to post your trip!</div>`;
+}
+$('searchBtn').onclick = () => renderBuddies($('searchDest').value, $('travelStyle').value);
+async function showRealTravelers() {
+  try {
+    const res = await fetch(BASE_URL + '/users');
+    const data = await res.json();
+    if (Array.isArray(data)) { registeredUsers = data; renderBuddies($('searchDest').value, $('travelStyle').value); }
+  } catch (err) { console.log('Waiting for server…', err); }
+}
+
+// ---------- socket + direct chat ----------
+function initSocket() {
+  if (typeof io === 'undefined') return console.error('Socket.io not loaded');
+  socket = io(BASE_URL, { auth: { token: token() } });
+  socket.on('connect', () => console.log('🟢 Socket connected'));
+  socket.on('connect_error', e => console.error('Socket error:', e.message));
+  socket.on('receive_direct_message', m => { if (currentChatRecipientId && m.senderId === currentChatRecipientId) appendMessage(m, false); });
+  socket.on('message_sent_success', m => appendMessage(m, true));
+  socket.on('error_message', e => alert(e.message));
+  socket.on('receive_group_message', ({ destination, message }) => {
+    if (currentRoom === String(destination).toLowerCase().trim()) appendGroupMessage(message);
+  });
+}
+async function openChatWindow(id, email) {
+  currentChatRecipientId = id;
+  $('tb-chat-title').innerText = 'Chat: ' + email;
+  $('travelbuddy-chat-widget').style.display = 'flex';
+  const box = $('tb-chat-messages'); box.innerHTML = '';
+  const { ok, data } = await api('/api/messages/conversation/' + id);
+  if (ok) { const me = localStorage.getItem('userId'); data.forEach(m => appendMessage(m, m.senderId === me)); }
+}
+function sendMessage(receiver) {
+  if (!token()) { alert('Please log in to chat with travelers!'); return openAuth('login'); }
+  const u = registeredUsers.find(x => x.email === receiver || x.username === receiver);
+  if (!u) return alert(`Cannot send real-time DM to sample buddy ${receiver}. Chat works with registered users only.`);
+  openChatWindow(u._id, u.email);
+}
+function handleSendChatMessage() {
+  const input = $('tb-chat-input'), message = input.value.trim();
+  if (!message || !currentChatRecipientId || !socket) return;
+  socket.emit('send_direct_message', { receiverId: currentChatRecipientId, message });
+  input.value = '';
+}
+function appendMessage(msg, mine) {
+  const box = $('tb-chat-messages'); if (!box) return;
+  const id = 'msg-' + (msg._id || Date.now()); if ($(id)) return;
+  const w = document.createElement('div'); w.id = id; w.className = 'tb-msg-wrapper ' + (mine ? 'tb-msg-sent' : '');
+  const b = document.createElement('div'); b.className = 'tb-msg-bubble'; b.textContent = msg.message;
+  w.appendChild(b); box.appendChild(w); box.scrollTop = box.scrollHeight;
+}
+function injectChatWidget() {
+  const w = document.createElement('div'); w.id = 'travelbuddy-chat-widget'; w.className = 'tb-chat-widget';
+  w.innerHTML = `<div class="tb-chat-header"><span id="tb-chat-title">Chat</span><span id="tb-close-chat">&times;</span></div>
+    <div class="tb-chat-messages" id="tb-chat-messages"></div>
+    <div class="tb-chat-footer"><input class="tb-chat-input" id="tb-chat-input" placeholder="Type a message...">
+    <button class="tb-chat-send-btn" id="tb-send-chat-btn"><i class="fas fa-paper-plane"></i></button></div>`;
+  document.body.appendChild(w);
+  $('tb-close-chat').onclick = () => { w.style.display = 'none'; currentChatRecipientId = null; };
+  $('tb-send-chat-btn').onclick = handleSendChatMessage;
+  $('tb-chat-input').onkeypress = e => { if (e.key === 'Enter') handleSendChatMessage(); };
+}
+
+// ---------- control deck ----------
+function injectDeck() {
+  const t = document.createElement('div'); t.id = 'tb-deck-toggle'; t.className = 'tb-deck-btn'; t.innerHTML = '<i class="fas fa-sliders-h"></i>';
+  document.body.appendChild(t);
+  const admin = localStorage.getItem('isAdmin') === 'true';
+  const p = document.createElement('div'); p.id = 'tb-deck-panel'; p.className = 'tb-deck-panel';
+  p.innerHTML = `<div class="tb-deck-header"><h3><i class="fas fa-suitcase"></i> TravelBuddy Control Deck</h3><span class="tb-deck-close" id="tb-deck-close">&times;</span></div>
+    <div class="tb-deck-tabs" id="tb-deck-tab-bar">
+      <span class="tb-deck-tab active" data-tab="plans">📋 Plans</span><span class="tb-deck-tab" data-tab="matches">🤝 Matches</span>
+      <span class="tb-deck-tab" data-tab="rooms">💬 Rooms</span><span class="tb-deck-tab" data-tab="feed">📱 Feed</span>
+      <span class="tb-deck-tab" data-tab="split">💰 Split</span><span class="tb-deck-tab" data-tab="safety">🛡️ Safety</span>
+      <span class="tb-deck-tab" data-tab="alerts">🔔 Alerts</span>${admin ? '<span class="tb-deck-tab" data-tab="admin">👑 Admin</span>' : ''}
+    </div><div class="tb-deck-body" id="tb-deck-body-content"></div>`;
+  document.body.appendChild(p);
+  t.onclick = () => { p.classList.toggle('open'); if (p.classList.contains('open')) renderTab(); };
+  $('tb-deck-close').onclick = () => p.classList.remove('open');
+  $('tb-deck-tab-bar').onclick = e => {
+    const tab = e.target.closest('.tb-deck-tab'); if (!tab) return;
+    document.querySelectorAll('.tb-deck-tab').forEach(x => x.classList.remove('active')); tab.classList.add('active'); renderTab();
+  };
+}
+function renderTab() {
+  const tab = document.querySelector('.tb-deck-tab.active').dataset.tab, c = $('tb-deck-body-content');
+  ({ plans: loadPlans, matches: loadMatches, rooms: loadRooms, feed: loadFeed, split: loadSplit, safety: loadSafety, alerts: loadAlerts, admin: loadAdmin })[tab](c);
+}
+const loading = '<i class="fas fa-spinner fa-spin"></i> Loading...';
+
+// Plans
+async function loadPlans(c) {
+  c.innerHTML = `<h4 style="margin-bottom:10px;color:#0a4b7a">Post Travel Request</h4>
+  <form id="tb-plan-form">
+    <div class="tb-form-group"><label>Destination</label><input id="tb-plan-dest" placeholder="e.g. Kerala, Manali" required></div>
+    <div class="tb-form-group"><label>Trip Budget (₹)</label><input type="number" id="tb-plan-budget" placeholder="e.g. 10000" required></div>
+    <div class="tb-form-group" style="display:flex;gap:8px"><div style="flex:1"><label>Start Date</label><input type="date" id="tb-plan-start" required></div>
+      <div style="flex:1"><label>End Date</label><input type="date" id="tb-plan-end" required></div></div>
+    <div class="tb-form-group"><label>Gender Preference</label><select id="tb-plan-gender"><option value="any">Any Gender</option><option value="male">Male Companions</option><option value="female">Female Companions</option></select></div>
+    <div class="tb-form-group"><label>Interests (comma separated)</label><input id="tb-plan-interests" placeholder="trekking, photography, food"></div>
+    <div class="tb-form-group"><label>Description/Vibe</label><textarea id="tb-plan-desc" rows="2" placeholder="Describe your plan..."></textarea></div>
+    <button class="tb-btn-primary" type="submit"><i class="fas fa-paper-plane"></i> Publish Trip Request</button></form>
+  <h4 style="margin:20px 0 12px;color:#0a4b7a">Active Trip Requests</h4><div id="tb-plans-list">${loading}</div>`;
+  $('tb-plan-form').onsubmit = async e => {
+    e.preventDefault();
+    const { ok, data } = await api('/api/trips', 'POST', {
+      destination: $('tb-plan-dest').value, budget: $('tb-plan-budget').value, startDate: $('tb-plan-start').value, endDate: $('tb-plan-end').value,
+      genderPreference: $('tb-plan-gender').value, interests: $('tb-plan-interests').value.split(',').map(i => i.trim()).filter(Boolean), description: $('tb-plan-desc').value });
+    if (ok) { alert('Trip request posted!'); renderTab(); } else alert((data && data.error) || 'Could not post trip');
+  };
+  const { ok, data } = await api('/api/trips');
+  const list = $('tb-plans-list');
+  if (!ok || !data.length) return list.innerHTML = '<p class="muted">No active companion requests posted yet.</p>';
+  list.innerHTML = data.map(t => `<div class="tb-card"><h5 style="color:#0a4b7a">${esc(t.destination)}</h5>
+    <p style="font-size:.75rem;color:#5a6e7c;margin-bottom:6px">Budget: ₹${esc(t.budget)} · ${new Date(t.travelDates.start).toLocaleDateString()} - ${new Date(t.travelDates.end).toLocaleDateString()}</p>
+    <p style="font-size:.8rem;margin-bottom:8px">"${esc(t.description)}"</p><p class="muted" style="margin-bottom:8px">Creator: ${esc(t.creatorId.email)}</p>
+    <button class="btn-sm" onclick="joinTrip('${esc(t._id)}')"><i class="fas fa-user-plus"></i> Join Request</button></div>`).join('');
+}
+window.joinTrip = async id => { const { data } = await api(`/api/trips/${id}/join`, 'POST'); alert((data && (data.message || data.error)) || 'Done'); };
+
+// Matches
+async function loadMatches(c) {
+  c.innerHTML = `<h4 style="color:#0a4b7a;margin-bottom:6px">Companion Matching</h4><p class="muted" style="margin-bottom:16px">Matched by destination and overlapping dates.</p><div id="tb-matches-list">${loading}</div>`;
+  const { ok, data } = await api('/api/users/matches/all'), l = $('tb-matches-list');
+  if (!ok || !data.length) return l.innerHTML = '<p class="muted">Create a Trip Request in the Plans tab first to see matches.</p>';
+  l.innerHTML = data.map(m => `<div class="tb-card"><span class="tb-match-score">${m.matchScore}% Match</span><h5>${short(m.user.email)}</h5>
+    <p class="muted">Destination: <b>${esc(m.trip.destination)}</b></p><p class="muted" style="margin-bottom:8px">Reputation: ⭐ ${esc(m.user.reputationScore || '5.0')}</p>
+    <button class="btn-sm" style="background:#2ecc71" data-r="${esc(m.user.email)}" onclick="sendMessage(this.dataset.r)"><i class="fas fa-comment"></i> Chat now</button></div>`).join('');
+}
+
+// Rooms
+async function loadRooms(c) {
+  c.innerHTML = `<h4 style="color:#0a4b7a;margin-bottom:6px">Destination Trip Rooms</h4><p class="muted" style="margin-bottom:16px">Real-time chat with travelers headed to the same place.</p>
+  <div id="tb-rooms-list" style="margin-bottom:16px">${loading}</div>
+  <div id="tb-group-chat-window" style="display:none"><h5 id="tb-group-room-title" style="margin-bottom:8px;color:#0a4b7a"></h5>
+    <div class="tb-group-chat-container"><div class="tb-chat-messages" id="tb-group-chat-messages"></div>
+    <div class="tb-chat-footer"><input class="tb-chat-input" id="tb-group-chat-input" placeholder="Say hello to the room..."><button class="tb-chat-send-btn" id="tb-group-send-btn"><i class="fas fa-paper-plane"></i></button></div></div></div>`;
+  const { ok, data } = await api('/api/rooms');
+  $('tb-rooms-list').innerHTML = ok ? data.map(r => `<button class="btn-sm" style="margin:4px;background:#0a4b7a10;color:#0a4b7a" data-d="${esc(r.destination)}" onclick="openGroupChat(this.dataset.d)">🏢 ${esc(r.name)}</button>`).join('') : '';
+}
+window.openGroupChat = async dest => {
+  if (!socket) return alert('Chat not connected yet, please wait a moment and try again.');
+  currentRoom = dest.toLowerCase().trim();
+  $('tb-group-room-title').innerText = dest.toUpperCase() + ' Group Chat';
+  $('tb-group-chat-window').style.display = 'block';
+  socket.emit('join_destination_room', { destination: dest });
+  const { ok, data } = await api(`/api/rooms/${encodeURIComponent(dest)}/history`);
+  const box = $('tb-group-chat-messages'); box.innerHTML = '';
+  if (ok) data.forEach(appendGroupMessage);
+  const send = () => { const i = $('tb-group-chat-input'), m = i.value.trim(); if (!m) return; socket.emit('send_group_message', { destination: dest, message: m }); i.value = ''; };
+  $('tb-group-send-btn').onclick = send;
+  $('tb-group-chat-input').onkeypress = e => { if (e.key === 'Enter') send(); };
+};
+function appendGroupMessage(msg) {
+  const box = $('tb-group-chat-messages'); if (!box) return;
+  const mine = msg.senderId === localStorage.getItem('userId');
+  const w = document.createElement('div'); w.className = 'tb-msg-wrapper ' + (mine ? 'tb-msg-sent' : '');
+  const b = document.createElement('div'); b.className = 'tb-msg-bubble';
+  const n = document.createElement('div'); n.style.cssText = 'font-size:.65rem;font-weight:600;opacity:.8;margin-bottom:2px';
+  n.textContent = mine ? 'You' : String(msg.senderEmail || 'user').split('@')[0];
+  const t = document.createElement('div'); t.textContent = msg.message;
+  b.append(n, t); w.appendChild(b); box.appendChild(w); box.scrollTop = box.scrollHeight;
+}
+
+// Feed
+async function loadFeed(c) {
+  c.innerHTML = `<h4 style="color:#0a4b7a;margin-bottom:10px">Publish Travel Update</h4>
+  <form id="tb-feed-form"><div class="tb-form-group"><textarea id="tb-feed-text" rows="2" placeholder="Share your travel experiences..." required></textarea></div>
+  <div class="tb-form-group"><input id="tb-feed-image" placeholder="Image URL (optional)"></div>
+  <button class="tb-btn-primary" type="submit"><i class="fas fa-camera"></i> Share experience</button></form>
+  <h4 style="margin:20px 0 12px;color:#0a4b7a">Social Feed</h4><div id="tb-feed-posts">${loading}</div>`;
+  $('tb-feed-form').onsubmit = async e => {
+    e.preventDefault();
+    const { ok } = await api('/api/feed', 'POST', { content: $('tb-feed-text').value, mediaUrl: $('tb-feed-image').value });
+    if (ok) renderTab(); else alert('Could not publish');
+  };
+  const { ok, data } = await api('/api/feed'), f = $('tb-feed-posts'), me = localStorage.getItem('userId');
+  if (!ok || !data.length) return f.innerHTML = '<p class="muted">No posts available.</p>';
+  f.innerHTML = data.map(p => {
+    const img = /^https?:\/\//.test(p.mediaUrl || '') ? `<img src="${esc(p.mediaUrl)}" style="width:100%;border-radius:8px;margin-top:8px;max-height:200px;object-fit:cover">` : '';
+    return `<div class="tb-card"><div class="tb-feed-header"><img class="tb-feed-avatar" src="https://i.pravatar.cc/150"><div><h5>${short(p.creatorEmail)}</h5>
+      <span class="muted">${new Date(p.createdAt).toLocaleDateString()}</span></div></div>
+      <p style="font-size:.85rem">${esc(p.content)}</p>${img}
+      <div style="margin-top:10px"><button style="border:none;background:none;font-size:.75rem;color:#0a4b7a;cursor:pointer" onclick="likePost('${esc(p._id)}')">
+        <i class="fas fa-thumbs-up"></i> ${p.likes.includes(me) ? 'Unlike' : 'Like'} (${p.likes.length})</button></div>
+      <div style="margin-top:8px;border-top:1px solid #eef4fc;padding-top:6px"><div style="max-height:80px;overflow-y:auto;margin-bottom:6px">
+        ${p.comments.map(x => `<div style="font-size:.72rem;margin-bottom:2px"><b>${short(x.userEmail)}:</b> ${esc(x.text)}</div>`).join('')}</div>
+        <div style="display:flex;gap:4px"><input id="ci-${esc(p._id)}" placeholder="Write comment..." style="font-size:.75rem;padding:4px 8px;flex:1">
+        <button class="btn-sm" style="border-radius:4px" onclick="submitComment('${esc(p._id)}')">Send</button></div></div></div>`;
+  }).join('');
+}
+window.likePost = async id => { await api(`/api/feed/${id}/like`, 'POST'); renderTab(); };
+window.submitComment = async id => {
+  const i = $('ci-' + id), text = i.value.trim(); if (!text) return;
+  const { ok } = await api(`/api/feed/${id}/comment`, 'POST', { text }); if (ok) renderTab();
+};
+
+// Split
+function loadSplit(c) {
+  c.innerHTML = `<h4 style="color:#0a4b7a;margin-bottom:6px">Expense Splitter</h4><p class="muted" style="margin-bottom:16px">Calculate each person's share.</p>
+  <form id="tb-split-form">
+    <div class="tb-form-group"><label>Hotel/Accommodation (₹)</label><input type="number" id="s-hotel" value="0"></div>
+    <div class="tb-form-group"><label>Food (₹)</label><input type="number" id="s-food" value="0"></div>
+    <div class="tb-form-group"><label>Transport/Fuel (₹)</label><input type="number" id="s-trans" value="0"></div>
+    <div class="tb-form-group"><label>Total People (including you)</label><input type="number" id="s-count" value="2" min="1"></div>
+    <button class="tb-btn-primary" type="submit"><i class="fas fa-calculator"></i> Calculate Split Share</button></form>
+  <div id="s-res" style="display:none;margin-top:20px;border:1px solid #2ecc71;background:#ebf9f0;border-radius:10px;padding:16px"></div>`;
+  $('tb-split-form').onsubmit = async e => {
+    e.preventDefault();
+    const { ok, data } = await api('/api/split/calculate', 'POST', { hotelCost: $('s-hotel').value, foodCost: $('s-food').value, transportCost: $('s-trans').value, companionsCount: $('s-count').value });
+    if (!ok) return alert('Could not calculate');
+    $('s-res').style.display = 'block';
+    $('s-res').innerHTML = `<p>Total Trip Cost: <b>₹${esc(data.totalCost)}</b></p><p>People: <b>${esc(data.companionsCount)}</b></p>
+      <p style="font-weight:700;color:#27ae60;margin-top:4px">Cost Per Person: ₹${esc(data.perPersonShare)}</p>`;
+  };
+}
+
+// Safety
+function loadSafety(c) {
+  c.innerHTML = `<h4 style="color:#0a4b7a;margin-bottom:6px">SOS Signal</h4>
+  <p class="muted" style="margin-bottom:12px">Logs an SOS with your emergency contact details. In a real emergency, also call 112.</p>
+  <button class="tb-btn-primary" style="background:#e74c3c;margin-bottom:20px" onclick="triggerSOS()"><i class="fas fa-exclamation-triangle"></i> TRIGGER SOS</button>
+  <h4 style="color:#0a4b7a;margin-bottom:10px">Emergency Contact</h4>
+  <form id="tb-emergency-form"><div class="tb-form-group"><label>Contact Name</label><input id="em-name" placeholder="e.g. Parent" required></div>
+  <div class="tb-form-group"><label>Phone Number</label><input type="tel" id="em-phone" placeholder="+91 98765 43210" required></div>
+  <button class="tb-btn-primary" type="submit">Update Emergency Details</button></form>
+  <h4 style="color:#0a4b7a;margin:20px 0 10px">Block/Report Traveler</h4>
+  <div class="tb-form-group"><label>Email</label><input type="email" id="tb-safety-email" placeholder="email@gmail.com"></div>
+  <div class="tb-form-group"><label>Reason (for reports)</label><input id="tb-safety-reason" placeholder="e.g. Harassment, Fake Account"></div>
+  <div style="display:flex;gap:8px"><button class="tb-btn-primary" style="background:#f39c12" onclick="safetyAction('report')">Report</button>
+  <button class="tb-btn-primary" style="background:#7f8c8d" onclick="safetyAction('block')">Block</button></div>`;
+  $('tb-emergency-form').onsubmit = async e => {
+    e.preventDefault();
+    const { ok } = await api('/api/safety/emergency', 'PUT', { name: $('em-name').value, phone: $('em-phone').value });
+    alert(ok ? 'Emergency contact updated!' : 'Could not update');
+  };
+}
+window.triggerSOS = async () => {
+  if (!confirm('Trigger SOS?')) return;
+  const { data } = await api('/api/safety/sos', 'POST'); alert('🚨 ' + ((data && data.alertMessage) || 'SOS failed'));
+};
+window.safetyAction = async action => {
+  const email = $('tb-safety-email').value.trim(); if (!email) return alert('Enter email');
+  const u = registeredUsers.find(x => x.email === email); if (!u) return alert('Could not find a traveler with this email.');
+  const { data } = await api('/api/safety/' + action, 'POST', { targetUserId: u._id, reason: $('tb-safety-reason').value });
+  alert((data && (data.message || data.error)) || 'Done');
+};
+
+// Alerts
+async function loadAlerts(c) {
+  c.innerHTML = `<h4 style="color:#0a4b7a;margin-bottom:12px">Notification Logs</h4><div id="al">${loading}</div>`;
+  const { ok, data } = await api('/api/users/matches/all');
+  if (!ok || !data.length) return $('al').innerHTML = '<p class="muted">No recent notifications or matches found.</p>';
+  $('al').innerHTML = data.slice(0, 3).map(m => `<div class="tb-card" style="border-left:4px solid #2ecc71"><h6 style="color:#27ae60;margin-bottom:4px"><i class="fas fa-bell"></i> New Match Alert</h6>
+    <p style="font-size:.78rem">Companion <b>${short(m.user.email)}</b> matches your trip to <b>${esc(m.trip.destination)}</b> (${m.matchScore}%)</p></div>`).join('');
+}
+
+// Admin
+async function loadAdmin(c) {
+  c.innerHTML = `<h4 style="color:#0a4b7a;margin-bottom:12px">👑 Administrative Console</h4><div id="ad">${loading}</div>`;
+  const { ok, data } = await api('/api/admin/reports');
+  if (!ok || !data.length) return $('ad').innerHTML = '<p class="muted">No flagged accounts.</p>';
+  $('ad').innerHTML = data.map(u => `<div class="tb-card" style="border-color:#e74c3c"><h5>${esc(u.email)}</h5>
+    <p style="font-size:.75rem;color:#c0392b">Flagged: ${u.reportedBy.length} report(s)</p>
+    <div style="font-size:.72rem;margin:6px 0 8px">${u.reportedBy.map(r => `- ${esc(r.reason)} (by ${esc(r.reporterId ? r.reporterId.email : 'Unknown')})`).join('<br>')}</div>
+    <button class="btn-sm" style="background:#e74c3c" onclick="adminAct('suspend','${esc(u._id)}')">Suspend</button>
+    <button class="btn-sm" style="background:#2ecc71" onclick="adminAct('verify','${esc(u._id)}')">Verify</button></div>`).join('');
+}
+window.adminAct = async (act, id) => {
+  if (act === 'suspend' && !confirm('Suspend this account permanently?')) return;
+  const { ok } = act === 'suspend' ? await api('/api/admin/users/' + id, 'DELETE') : await api('/api/admin/verify/' + id, 'PUT', { badgeType: 'isVerified', status: true });
+  if (ok) renderTab(); else alert('Action failed');
+};
+
+// ---------- start ----------
+renderBuddies();
+injectChatWidget();
+injectDeck();
+applyLoggedInUI();
+showRealTravelers();
+</script>
+</body>
+</html>
