@@ -229,7 +229,11 @@ function initSocket() {
   socket = io(BASE_URL, { auth: { token: token() } });
   socket.on('connect', () => console.log('🟢 Socket connected'));
   socket.on('connect_error', e => console.error('Socket error:', e.message));
-  socket.on('receive_direct_message', m => { if (currentChatRecipientId && m.senderId === currentChatRecipientId) appendMessage(m, false); });
+  socket.on('receive_direct_message', m => {
+    if (currentChatRecipientId && m.senderId === currentChatRecipientId) { appendMessage(m, false); api('/api/messages/conversation/' + m.senderId); }
+    else { toast('📩 New message, check your Inbox'); refreshBadge(); }
+  });
+  socket.on('notification', n => { toast('🔔 ' + n.text); refreshBadge(); });
   socket.on('message_sent_success', m => appendMessage(m, true));
   socket.on('error_message', e => alert(e.message));
   socket.on('receive_group_message', ({ destination, message }) => {
@@ -277,13 +281,13 @@ function injectChatWidget() {
 
 // ---------- control deck ----------
 function injectDeck() {
-  const t = document.createElement('div'); t.id = 'tb-deck-toggle'; t.className = 'tb-deck-btn'; t.innerHTML = '<i class="fas fa-sliders-h"></i>';
+  const t = document.createElement('div'); t.id = 'tb-deck-toggle'; t.className = 'tb-deck-btn'; t.innerHTML = '<i class="fas fa-sliders-h"></i><span id="tb-badge" style="display:none;position:absolute;top:-4px;right:-4px;background:#e74c3c;color:#fff;border-radius:50%;min-width:20px;height:20px;font-size:.7rem;align-items:center;justify-content:center;padding:0 4px"></span>';
   document.body.appendChild(t);
   const admin = localStorage.getItem('isAdmin') === 'true';
   const p = document.createElement('div'); p.id = 'tb-deck-panel'; p.className = 'tb-deck-panel';
   p.innerHTML = `<div class="tb-deck-header"><h3><i class="fas fa-suitcase"></i> TravelBuddy Control Deck</h3><span class="tb-deck-close" id="tb-deck-close">&times;</span></div>
     <div class="tb-deck-tabs" id="tb-deck-tab-bar">
-      <span class="tb-deck-tab active" data-tab="plans">📋 Plans</span><span class="tb-deck-tab" data-tab="matches">🤝 Matches</span>
+      <span class="tb-deck-tab active" data-tab="plans">📋 Plans</span><span class="tb-deck-tab" data-tab="inbox">📥 Inbox</span><span class="tb-deck-tab" data-tab="requests">📨 Requests</span><span class="tb-deck-tab" data-tab="matches">🤝 Matches</span>
       <span class="tb-deck-tab" data-tab="rooms">💬 Rooms</span><span class="tb-deck-tab" data-tab="feed">📱 Feed</span>
       <span class="tb-deck-tab" data-tab="split">💰 Split</span><span class="tb-deck-tab" data-tab="safety">🛡️ Safety</span>
       <span class="tb-deck-tab" data-tab="alerts">🔔 Alerts</span>${admin ? '<span class="tb-deck-tab" data-tab="admin">👑 Admin</span>' : ''}
@@ -298,7 +302,7 @@ function injectDeck() {
 }
 function renderTab() {
   const tab = document.querySelector('.tb-deck-tab.active').dataset.tab, c = $('tb-deck-body-content');
-  ({ plans: loadPlans, matches: loadMatches, rooms: loadRooms, feed: loadFeed, split: loadSplit, safety: loadSafety, alerts: loadAlerts, admin: loadAdmin })[tab](c);
+  ({ plans: loadPlans, inbox: loadInbox, requests: loadRequests, matches: loadMatches, rooms: loadRooms, feed: loadFeed, split: loadSplit, safety: loadSafety, alerts: loadNotifications, admin: loadAdmin })[tab](c);
 }
 const loading = '<i class="fas fa-spinner fa-spin"></i> Loading...';
 
@@ -328,7 +332,8 @@ async function loadPlans(c) {
   list.innerHTML = data.map(t => `<div class="tb-card"><h5 style="color:#0a4b7a">${esc(t.destination)}</h5>
     <p style="font-size:.75rem;color:#5a6e7c;margin-bottom:6px">Budget: ₹${esc(t.budget)} · ${new Date(t.travelDates.start).toLocaleDateString()} - ${new Date(t.travelDates.end).toLocaleDateString()}</p>
     <p style="font-size:.8rem;margin-bottom:8px">"${esc(t.description)}"</p><p class="muted" style="margin-bottom:8px">Creator: ${esc(t.creatorId.email)}</p>
-    <button class="btn-sm" onclick="joinTrip('${esc(t._id)}')"><i class="fas fa-user-plus"></i> Join Request</button></div>`).join('');
+    <button class="btn-sm" onclick="joinTrip('${esc(t._id)}')"><i class="fas fa-user-plus"></i> Join Request</button>
+    <button class="btn-sm" style="background:#2ecc71" data-r="${esc(t.creatorId.email)}" onclick="sendMessage(this.dataset.r)"><i class="fas fa-comment"></i> Message</button></div>`).join('');
 }
 window.joinTrip = async id => { const { data } = await api(`/api/trips/${id}/join`, 'POST'); alert((data && (data.message || data.error)) || 'Done'); };
 
@@ -486,12 +491,59 @@ window.adminAct = async (act, id) => {
   if (ok) renderTab(); else alert('Action failed');
 };
 
+// ---------- inbox / requests / notifications ----------
+function toast(text) {
+  const d = document.createElement('div');
+  d.style.cssText = 'position:fixed;top:80px;right:20px;background:#0a4b7a;color:#fff;padding:12px 18px;border-radius:12px;z-index:10000;max-width:300px;box-shadow:0 8px 24px rgba(0,0,0,.2);font-size:.85rem';
+  d.textContent = text; document.body.appendChild(d); setTimeout(() => d.remove(), 5000);
+}
+async function refreshBadge() {
+  if (!token()) return;
+  const { ok, data } = await api('/api/unread-count'); if (!ok) return;
+  const n = data.messages + data.notifications + data.requests, b = $('tb-badge');
+  if (b) { b.style.display = n ? 'flex' : 'none'; b.textContent = n > 99 ? '99+' : n; }
+}
+async function loadInbox(c) {
+  c.innerHTML = `<h4 style="color:#0a4b7a;margin-bottom:12px">Inbox</h4><div id="ib">${loading}</div>`;
+  const { ok, data } = await api('/api/inbox');
+  if (!ok || !data.length) return $('ib').innerHTML = '<p class="muted">No messages yet. Use the Message button on a traveler to start a chat.</p>';
+  $('ib').innerHTML = data.map(x => `<div class="tb-card" style="cursor:pointer" data-id="${esc(x.userId)}" data-e="${esc(x.email)}" onclick="openChatWindow(this.dataset.id,this.dataset.e);setTimeout(refreshBadge,800)">
+    ${x.unread ? `<span class="tb-match-score" style="background:#e74c3c">${x.unread} new</span>` : ''}<h5>${short(x.email)}</h5>
+    <p class="muted">${esc(x.lastMessage).slice(0, 60)}</p><p class="muted">${new Date(x.lastAt).toLocaleString()}</p></div>`).join('');
+}
+async function loadRequests(c) {
+  c.innerHTML = `<h4 style="color:#0a4b7a;margin-bottom:12px">Requests to join your trips</h4><div id="rq">${loading}</div>`;
+  const { ok, data } = await api('/api/requests');
+  if (!ok) return $('rq').innerHTML = '<p class="muted">Could not load requests.</p>';
+  const inc = data.incoming.map(r => `<div class="tb-card"><h5>${short(r.requesterId.email)}</h5>
+    <p class="muted" style="margin-bottom:8px">wants to join your <b>${esc(r.tripId.destination)}</b> trip</p>` +
+    (r.status === 'pending'
+      ? `<button class="btn-sm" style="background:#2ecc71" onclick="respondRequest('${esc(r._id)}','accept')">Accept</button>
+         <button class="btn-sm" style="background:#e74c3c" onclick="respondRequest('${esc(r._id)}','decline')">Decline</button>`
+      : `<span class="muted"><b>${esc(r.status)}</b></span>`) +
+    ` <button class="btn-sm" data-r="${esc(r.requesterId.email)}" onclick="sendMessage(this.dataset.r)">Message</button></div>`).join('') || '<p class="muted">No requests yet.</p>';
+  const sent = data.sent.map(r => `<div class="tb-card"><p style="font-size:.8rem">Your request for <b>${esc(r.tripId.destination)}</b> (${esc(r.ownerId.email.split('@')[0])}): <b>${esc(r.status)}</b></p></div>`).join('') || '<p class="muted">You have not sent any requests.</p>';
+  $('rq').innerHTML = inc + '<h4 style="margin:20px 0 12px;color:#0a4b7a">Requests you sent</h4>' + sent;
+}
+window.respondRequest = async (id, action) => {
+  const { ok, data } = await api(`/api/requests/${id}/respond`, 'POST', { action });
+  alert(ok ? data.message : (data && data.error) || 'Failed'); renderTab(); refreshBadge();
+};
+async function loadNotifications(c) {
+  c.innerHTML = `<h4 style="color:#0a4b7a;margin-bottom:12px">Notifications</h4><div id="al">${loading}</div>`;
+  const { ok, data } = await api('/api/notifications');
+  if (!ok || !data.length) return $('al').innerHTML = '<p class="muted">No notifications yet.</p>';
+  $('al').innerHTML = data.map(n => `<div class="tb-card" style="border-left:4px solid ${n.read ? '#cfe2f2' : '#2ecc71'}"><p style="font-size:.8rem">${esc(n.text)}</p><p class="muted">${new Date(n.createdAt).toLocaleString()}</p></div>`).join('');
+  await api('/api/notifications/read', 'POST'); refreshBadge();
+}
+
 // ---------- start ----------
 renderBuddies();
 injectChatWidget();
 injectDeck();
 applyLoggedInUI();
 showRealTravelers();
+refreshBadge(); setInterval(refreshBadge, 60000);
 </script>
 </body>
 </html>
