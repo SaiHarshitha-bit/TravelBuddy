@@ -5,6 +5,7 @@ const cors = require('cors');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { Server } = require('socket.io');
+const crypto = require('crypto');
 
 // ---------- Config ----------
 const { MONGO_URI, JWT_SECRET } = process.env;
@@ -19,8 +20,9 @@ const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
 
 // Token-based auth (no cookies), so open CORS is OK. Tighten later if you want.
+app.set('trust proxy', 1);
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 
 // ---------- Models ----------
 const ObjectId = mongoose.Schema.Types.ObjectId;
@@ -28,6 +30,12 @@ const ObjectId = mongoose.Schema.Types.ObjectId;
 const User = mongoose.model('User', new mongoose.Schema({
   email: { type: String, required: true, unique: true },
   username: String,
+  displayName: String,
+  bio: String,
+  emailVerified: Boolean,
+  hasPhoto: Boolean,
+  photo: { mime: String, data: Buffer },
+  otp: { hash: String, expires: Date, attempts: Number, purpose: String, sentAt: Date },
   password: { type: String, required: true },
   isAdmin: { type: Boolean, default: false },
   isVerified: { type: Boolean, default: false },
@@ -79,17 +87,19 @@ async function notify(userId, type, text) {
 const GroupMessage = mongoose.model('GroupMessage', new mongoose.Schema({
   destination: { type: String, required: true, index: true },
   senderId: { type: ObjectId, ref: 'User', required: true },
-  senderEmail: String,
+  senderName: String,
   message: { type: String, required: true }
 }, { timestamps: true }));
 
 const Post = mongoose.model('Post', new mongoose.Schema({
   creatorId: { type: ObjectId, ref: 'User', required: true },
-  creatorEmail: String,
+  creatorName: String,
+  hasPhoto: Boolean,
+  photo: { mime: String, data: Buffer },
   content: { type: String, required: true },
   mediaUrl: String,
   likes: [String],
-  comments: [{ userEmail: String, text: String }]
+  comments: [{ userName: String, text: String }]
 }, { timestamps: true }));
 
 // ---------- Helpers ----------
@@ -110,6 +120,54 @@ async function adminOnly(req, res, next) {
   const u = await User.findById(req.userId, 'isAdmin');
   if (!u || !u.isAdmin) return res.status(403).json({ error: 'Admin only' });
   next();
+}
+
+const pub = (u) => ({ _id: u._id, name: u.displayName || 'Traveler', hasPhoto: !!u.hasPhoto });
+const me = (u) => ({ _id: u._id, email: u.email, name: u.displayName || 'Traveler', bio: u.bio || '', hasPhoto: !!u.hasPhoto, isAdmin: u.isAdmin });
+async function nameOf(id) { const u = await User.findById(id, 'displayName'); return (u && u.displayName) || 'Traveler'; }
+const findByEmail = (e) => User.findOne({ email: { $regex: '^' + String(e || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', $options: 'i' } });
+
+function parseImage(dataUrl, maxBytes) {
+  const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl || '');
+  if (!m) return null;
+  const buf = Buffer.from(m[2], 'base64');
+  return buf.length <= maxBytes ? { mime: m[1], buf } : null;
+}
+
+// Email via Brevo HTTPS API (Render free blocks SMTP ports)
+async function sendEmail(to, subject, html) {
+  const { BREVO_API_KEY, EMAIL_FROM } = process.env;
+  if (!BREVO_API_KEY || !EMAIL_FROM) throw new Error('BREVO_API_KEY / EMAIL_FROM not set');
+  const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': BREVO_API_KEY, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ sender: { name: 'TravelBuddy', email: EMAIL_FROM }, to: [{ email: to }], subject, htmlContent: html })
+  });
+  if (!r.ok) throw new Error('Brevo ' + r.status + ' ' + (await r.text()));
+}
+async function issueOtp(user, purpose) {
+  const code = String(crypto.randomInt(100000, 1000000));
+  user.otp = { hash: await bcrypt.hash(code, 8), expires: new Date(Date.now() + 10 * 60 * 1000), attempts: 0, purpose, sentAt: new Date() };
+  await user.save();
+  const what = purpose === 'reset' ? 'reset your password' : 'verify your email';
+  await sendEmail(user.email, `Your TravelBuddy code: ${code}`,
+    `<p>Use this code to ${what}:</p><h2 style="letter-spacing:4px">${code}</h2><p>It expires in 10 minutes. If you did not request it, ignore this email.</p>`);
+}
+async function checkOtp(user, code, purpose) {
+  const o = user.otp;
+  if (!o || !o.hash || o.purpose !== purpose || o.expires < new Date() || o.attempts >= 5) return false;
+  o.attempts++;
+  const ok = await bcrypt.compare(String(code || '').trim(), o.hash);
+  if (!ok) await user.save();
+  return ok;
+}
+const canResend = (u) => !u.otp || !u.otp.sentAt || Date.now() - u.otp.sentAt > 60000;
+async function migrateNames() {
+  const users = await User.find({ displayName: { $exists: false } }, 'email username');
+  for (const u of users) {
+    const local = u.email.split('@')[0];
+    await User.updateOne({ _id: u._id }, { displayName: u.username && u.username !== local ? u.username : 'Traveler' });
+  }
 }
 
 const signToken = (user) =>
@@ -136,57 +194,139 @@ app.param('id', (req, res, next, id) =>
 // ---------- Basic routes ----------
 app.get('/', (req, res) => res.send('TravelBuddy Startup API is Live!'));
 
-app.get('/users', async (req, res) => {
-  try {
-    res.json(await User.find({}, 'email username'));
-  } catch (err) { serverError(res, 'Could not fetch users')(err); }
-});
-
 // ---------- Auth ----------
-app.post('/api/auth/signup', async (req, res) => {
+const rl = new Map();
+const limit = (max) => (req, res, next) => {
+  const k = req.ip + req.path, now = Date.now(), e = rl.get(k) || { n: 0, t: now };
+  if (now - e.t > 15 * 60 * 1000) { e.n = 0; e.t = now; }
+  if (++e.n > max) return res.status(429).json({ success: false, message: 'Too many attempts, try again in a few minutes' });
+  rl.set(k, e); next();
+};
+
+app.post('/api/auth/signup', limit(10), async (req, res) => {
   try {
-    const { email, password, username } = req.body;
-    if (!email || !password || password.length < 6) {
-      return res.status(400).json({ success: false, message: 'Email and a password of 6+ characters are required' });
+    const em = String(req.body.email || '').trim().toLowerCase();
+    const nm = String(req.body.name || '').trim().slice(0, 40);
+    const password = req.body.password;
+    if (!/^\S+@\S+\.\S+$/.test(em) || !nm || !password || password.length < 8) {
+      return res.status(400).json({ success: false, message: 'Name, a valid email and a password of 8+ characters are required' });
     }
-    if (await User.findOne({ email })) {
-      return res.status(400).json({ success: false, message: 'User already exists' });
-    }
-    const user = await User.create({
-      email,
-      username: username || email.split('@')[0],
-      password: await bcrypt.hash(password, 10)
-    });
-    res.status(201).json({
-      success: true,
-      message: 'Account created successfully',
-      token: signToken(user),
-      user: publicUser(user)
-    });
+    let user = await findByEmail(em);
+    if (user && user.emailVerified !== false) return res.status(400).json({ success: false, message: 'User already exists' });
+    const hash = await bcrypt.hash(password, 10);
+    if (user) { user.password = hash; user.displayName = nm; }
+    else user = new User({ email: em, username: nm, displayName: nm, password: hash, emailVerified: false });
+    await issueOtp(user, 'verify');
+    res.status(201).json({ success: true, needsVerification: true, email: em, message: 'Verification code sent to your email' });
   } catch (err) {
     console.error(err);
-    res.status(400).json({ success: false, message: 'Signup failed' });
+    res.status(500).json({ success: false, message: 'Could not send the verification email. Please try again.' });
   }
 });
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/verify-otp', limit(20), async (req, res) => {
   try {
-    const { email, password } = req.body;
-    const user = await User.findOne({ email });
-    if (!user) return res.status(400).json({ success: false, message: 'User not found' });
-    if (!(await bcrypt.compare(password || '', user.password))) {
-      return res.status(400).json({ success: false, message: 'Invalid password' });
+    const user = await findByEmail(req.body.email);
+    if (!user || !(await checkOtp(user, req.body.code, 'verify'))) {
+      return res.status(400).json({ success: false, message: 'Invalid or expired code' });
     }
-    res.json({
-      success: true,
-      message: 'Login successful',
-      token: signToken(user),
-      user: publicUser(user)
-    });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, message: 'Login failed' });
-  }
+    user.emailVerified = true; user.otp = undefined; await user.save();
+    res.json({ success: true, message: 'Email verified', token: signToken(user), user: me(user) });
+  } catch (err) { console.error(err); res.status(500).json({ success: false, message: 'Verification failed' }); }
+});
+
+app.post('/api/auth/resend-otp', limit(10), async (req, res) => {
+  try {
+    const user = await findByEmail(req.body.email);
+    if (user && user.emailVerified === false && canResend(user)) await issueOtp(user, 'verify');
+  } catch (err) { console.error(err); }
+  res.json({ success: true, message: 'If the account exists, a new code was sent' });
+});
+
+app.post('/api/auth/login', limit(20), async (req, res) => {
+  try {
+    const user = await findByEmail(req.body.email);
+    if (!user || !(await bcrypt.compare(req.body.password || '', user.password))) {
+      return res.status(400).json({ success: false, message: 'Invalid email or password' });
+    }
+    if (user.emailVerified === false) {
+      return res.status(403).json({ success: false, needsVerification: true, email: user.email, message: 'Please verify your email first' });
+    }
+    res.json({ success: true, message: 'Login successful', token: signToken(user), user: me(user) });
+  } catch (err) { console.error(err); res.status(500).json({ success: false, message: 'Login failed' }); }
+});
+
+app.post('/api/auth/forgot', limit(10), async (req, res) => {
+  try {
+    const user = await findByEmail(req.body.email);
+    if (user && user.emailVerified !== false && canResend(user)) await issueOtp(user, 'reset');
+  } catch (err) { console.error(err); }
+  res.json({ success: true, message: 'If this email is registered, a reset code has been sent' });
+});
+
+app.post('/api/auth/reset', limit(10), async (req, res) => {
+  try {
+    const { code, newPassword } = req.body;
+    if (!newPassword || newPassword.length < 8) return res.status(400).json({ success: false, message: 'Password must be 8+ characters' });
+    const user = await findByEmail(req.body.email);
+    if (!user || !(await checkOtp(user, code, 'reset'))) return res.status(400).json({ success: false, message: 'Invalid or expired code' });
+    user.password = await bcrypt.hash(newPassword, 10); user.otp = undefined; await user.save();
+    res.json({ success: true, message: 'Password updated. Please log in.' });
+  } catch (err) { console.error(err); res.status(500).json({ success: false, message: 'Could not reset password' }); }
+});
+
+// ---------- Profile & people (no emails are ever returned for other users) ----------
+app.get('/api/me', auth, async (req, res) => {
+  try {
+    const u = await User.findById(req.userId);
+    if (!u) return res.status(404).json({ error: 'User not found' });
+    res.json(me(u));
+  } catch (err) { serverError(res, 'Could not load profile')(err); }
+});
+
+app.put('/api/me', auth, async (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim().slice(0, 40);
+    if (!name) return res.status(400).json({ error: 'Name is required' });
+    const u = await User.findByIdAndUpdate(req.userId, { displayName: name, bio: String(req.body.bio || '').slice(0, 200) }, { new: true });
+    res.json(me(u));
+  } catch (err) { serverError(res, 'Could not update profile')(err); }
+});
+
+app.put('/api/me/photo', auth, async (req, res) => {
+  try {
+    const img = parseImage(req.body.image, 200 * 1024);
+    if (!img) return res.status(400).json({ error: 'Photo must be JPG, PNG or WEBP under 200 KB' });
+    await User.updateOne({ _id: req.userId }, { hasPhoto: true, photo: { mime: img.mime, data: img.buf } });
+    res.json({ message: 'Photo updated' });
+  } catch (err) { serverError(res, 'Could not save photo')(err); }
+});
+
+app.get('/api/photo/:id', async (req, res) => {
+  try {
+    const u = await User.findById(req.params.id, 'photo');
+    if (!u || !u.photo || !u.photo.data) return res.status(404).end();
+    res.set({ 'Content-Type': u.photo.mime, 'Cache-Control': 'public, max-age=300', 'Cross-Origin-Resource-Policy': 'cross-origin' });
+    res.send(u.photo.data);
+  } catch { res.status(404).end(); }
+});
+
+app.get('/api/users', auth, async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    if (q.length < 2) return res.json([]);
+    const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const users = await User.find({ displayName: rx, _id: { $ne: req.userId } }, 'displayName hasPhoto').limit(20);
+    res.json(users.map(pub));
+  } catch (err) { serverError(res, 'Search failed')(err); }
+});
+
+app.get('/api/users/:id', auth, async (req, res) => {
+  try {
+    const u = await User.findById(req.params.id, 'displayName bio hasPhoto');
+    if (!u) return res.status(404).json({ error: 'User not found' });
+    res.json({ ...pub(u), bio: u.bio || '', trips: await Trip.countDocuments({ creatorId: u._id }) });
+  } catch (err) { serverError(res, 'Could not load profile')(err); }
 });
 
 // ---------- Trips ----------
@@ -211,8 +351,10 @@ app.post('/api/trips', auth, async (req, res) => {
 
 app.get('/api/trips', auth, async (req, res) => {
   try {
-    const trips = await Trip.find().sort({ createdAt: -1 }).limit(50).populate('creatorId', 'email');
-    res.json(trips.filter(t => t.creatorId)); // skip trips whose creator was deleted
+    const trips = await Trip.find().sort({ createdAt: -1 }).limit(50).populate('creatorId', 'displayName hasPhoto');
+    res.json(trips.filter(t => t.creatorId).map(t => {
+      const o = t.toObject(); o.creator = pub(t.creatorId); o.creatorId = t.creatorId._id; delete o.joinRequests; return o;
+    }));
   } catch (err) { serverError(res, 'Could not load trips')(err); }
 });
 
@@ -226,7 +368,7 @@ app.post('/api/trips/:id/join', auth, async (req, res) => {
     const exists = await JoinRequest.findOne({ tripId: trip._id, requesterId: req.userId });
     if (exists) return res.json({ message: `You already sent a request (${exists.status})` });
     await JoinRequest.create({ tripId: trip._id, requesterId: req.userId, ownerId: trip.creatorId });
-    await notify(trip.creatorId, 'join_request', `${req.userEmail.split('@')[0]} wants to join your ${trip.destination} trip`);
+    await notify(trip.creatorId, 'join_request', `${await nameOf(req.userId)} wants to join your ${trip.destination} trip`);
     res.json({ message: 'Join request sent!' });
   } catch (err) { serverError(res, 'Could not send join request')(err); }
 });
@@ -237,7 +379,7 @@ app.get('/api/users/matches/all', auth, async (req, res) => {
     const mine = await Trip.find({ creatorId: req.userId });
     if (!mine.length) return res.json([]);
     const others = await Trip.find({ creatorId: { $ne: req.userId } })
-      .populate('creatorId', 'email reputationScore');
+      .populate('creatorId', 'displayName hasPhoto reputationScore');
 
     const matches = [];
     for (const m of mine) {
@@ -258,7 +400,7 @@ app.get('/api/users/matches/all', auth, async (req, res) => {
           score += 10;
         }
         matches.push({
-          user: { email: o.creatorId.email, reputationScore: o.creatorId.reputationScore },
+          user: { ...pub(o.creatorId), reputationScore: o.creatorId.reputationScore },
           trip: { destination: o.destination },
           matchScore: Math.min(score, 100)
         });
@@ -309,30 +451,42 @@ app.get('/api/rooms/:destination/history', auth, async (req, res) => {
 // ---------- Feed ----------
 app.get('/api/feed', auth, async (req, res) => {
   try {
-    res.json(await Post.find().sort({ createdAt: -1 }).limit(50));
+    const posts = await Post.find().select('-photo').sort({ createdAt: -1 }).limit(50).populate('creatorId', 'displayName hasPhoto');
+    res.json(posts.filter(p => p.creatorId).map(p => ({
+      _id: p._id, creator: pub(p.creatorId), content: p.content, hasPhoto: !!p.hasPhoto, likes: p.likes,
+      comments: p.comments.map(c => ({ name: c.userName || 'Traveler', text: c.text })), createdAt: p.createdAt
+    })));
   } catch (err) { serverError(res, 'Could not load feed')(err); }
+});
+
+app.get('/api/post-photo/:id', async (req, res) => {
+  try {
+    const p = await Post.findById(req.params.id, 'photo');
+    if (!p || !p.photo || !p.photo.data) return res.status(404).end();
+    res.set({ 'Content-Type': p.photo.mime, 'Cache-Control': 'public, max-age=3600', 'Cross-Origin-Resource-Policy': 'cross-origin' });
+    res.send(p.photo.data);
+  } catch { res.status(404).end(); }
 });
 
 app.post('/api/feed', auth, async (req, res) => {
   try {
-    const content = String(req.body.content || '').trim();
-    if (!content) return res.status(400).json({ error: 'Content is required' });
-    const post = await Post.create({
-      creatorId: req.userId,
-      creatorEmail: req.userEmail,
-      content: content.slice(0, 2000),
-      mediaUrl: req.body.mediaUrl || undefined
+    const content = String(req.body.content || '').trim().slice(0, 2000);
+    const img = req.body.image ? parseImage(req.body.image, 400 * 1024) : null;
+    if (req.body.image && !img) return res.status(400).json({ error: 'Photo must be JPG, PNG or WEBP under 400 KB' });
+    if (!content && !img) return res.status(400).json({ error: 'Write something or add a photo' });
+    await Post.create({
+      creatorId: req.userId, creatorName: await nameOf(req.userId), content: content || ' ',
+      hasPhoto: !!img, photo: img ? { mime: img.mime, data: img.buf } : undefined
     });
-    res.status(201).json(post);
+    res.status(201).json({ message: 'Posted' });
   } catch (err) { serverError(res, 'Could not publish post')(err); }
 });
 
 app.post('/api/feed/:id/like', auth, async (req, res) => {
   try {
-    const post = await Post.findById(req.params.id);
+    const post = await Post.findById(req.params.id).select('-photo');
     if (!post) return res.status(404).json({ error: 'Post not found' });
-    const uid = String(req.userId);
-    const i = post.likes.indexOf(uid);
+    const uid = String(req.userId), i = post.likes.indexOf(uid);
     if (i >= 0) post.likes.splice(i, 1); else post.likes.push(uid);
     await post.save();
     res.json({ likes: post.likes.length });
@@ -343,11 +497,11 @@ app.post('/api/feed/:id/comment', auth, async (req, res) => {
   try {
     const text = String(req.body.text || '').trim().slice(0, 500);
     if (!text) return res.status(400).json({ error: 'Comment is empty' });
-    const post = await Post.findById(req.params.id);
+    const post = await Post.findById(req.params.id).select('-photo');
     if (!post) return res.status(404).json({ error: 'Post not found' });
-    post.comments.push({ userEmail: req.userEmail, text });
+    post.comments.push({ userName: await nameOf(req.userId), text });
     await post.save();
-    res.status(201).json(post);
+    res.status(201).json({ message: 'Comment added' });
   } catch (err) { serverError(res, 'Could not add comment')(err); }
 });
 
@@ -366,28 +520,7 @@ app.post('/api/split/calculate', auth, (req, res) => {
 });
 
 // ---------- Safety ----------
-app.put('/api/safety/emergency', auth, async (req, res) => {
-  try {
-    const { name, phone } = req.body;
-    if (!name || !phone) return res.status(400).json({ error: 'Name and phone are required' });
-    await User.updateOne({ _id: req.userId }, { emergencyContact: { name, phone } });
-    res.json({ message: 'Emergency contact updated' });
-  } catch (err) { serverError(res, 'Could not update emergency contact')(err); }
-});
-
-app.post('/api/safety/sos', auth, async (req, res) => {
-  try {
-    const user = await User.findById(req.userId, 'email emergencyContact');
-    const when = new Date().toISOString();
-    console.warn(`🚨 SOS from ${user.email} at ${when}`);
-    // NOTE: this only logs the alert. To really notify someone, plug in SMS/email (e.g. Twilio) here.
-    const ec = user.emergencyContact && user.emergencyContact.phone
-      ? `${user.emergencyContact.name} (${user.emergencyContact.phone})`
-      : 'none saved';
-    res.json({ alertMessage: `SOS logged at ${when}. Emergency contact on file: ${ec}` });
-  } catch (err) { serverError(res, 'Could not log SOS')(err); }
-});
-
+// SOS is just a tel:112 button on the client. Nothing is stored here.
 app.post('/api/safety/report', auth, async (req, res) => {
   try {
     const { targetUserId, reason } = req.body;
@@ -449,21 +582,23 @@ app.get('/api/inbox', auth, async (req, res) => {
       if (!convs.has(other)) convs.set(other, { userId: other, lastMessage: m.message, lastAt: m.createdAt, unread: 0 });
       if (String(m.receiverId) === me && m.read === false) convs.get(other).unread++;
     }
-    const users = await User.find({ _id: { $in: [...convs.keys()] } }, 'email');
-    const emailOf = Object.fromEntries(users.map(u => [String(u._id), u.email]));
-    res.json([...convs.values()].filter(c => emailOf[c.userId]).map(c => ({ ...c, email: emailOf[c.userId] })));
+    const users = await User.find({ _id: { $in: [...convs.keys()] } }, 'displayName hasPhoto');
+    const byId = Object.fromEntries(users.map(u => [String(u._id), pub(u)]));
+    res.json([...convs.values()].filter(c => byId[c.userId]).map(c => ({ ...c, name: byId[c.userId].name, hasPhoto: byId[c.userId].hasPhoto })));
   } catch (err) { serverError(res, 'Could not load inbox')(err); }
 });
 
 app.get('/api/requests', auth, async (req, res) => {
   try {
     const incoming = await JoinRequest.find({ ownerId: req.userId }).sort({ createdAt: -1 }).limit(50)
-      .populate('requesterId', 'email').populate('tripId', 'destination');
+      .populate('requesterId', 'displayName hasPhoto').populate('tripId', 'destination');
     const sent = await JoinRequest.find({ requesterId: req.userId }).sort({ createdAt: -1 }).limit(50)
-      .populate('ownerId', 'email').populate('tripId', 'destination');
+      .populate('ownerId', 'displayName hasPhoto').populate('tripId', 'destination');
+    const shape = (r) => ({ _id: r._id, status: r.status, createdAt: r.createdAt, trip: { destination: r.tripId.destination },
+      requester: r.requesterId && pub(r.requesterId), owner: r.ownerId && pub(r.ownerId) });
     res.json({
-      incoming: incoming.filter(r => r.requesterId && r.tripId),
-      sent: sent.filter(r => r.ownerId && r.tripId)
+      incoming: incoming.filter(r => r.requesterId && r.tripId).map(shape),
+      sent: sent.filter(r => r.ownerId && r.tripId).map(shape)
     });
   } catch (err) { serverError(res, 'Could not load requests')(err); }
 });
@@ -478,7 +613,7 @@ app.post('/api/requests/:id/respond', auth, async (req, res) => {
     r.status = action === 'accept' ? 'accepted' : 'declined';
     await r.save();
     await notify(r.requesterId, 'request_' + r.status,
-      `${req.userEmail.split('@')[0]} ${r.status} your request to join the ${r.tripId.destination} trip`);
+      `${await nameOf(req.userId)} ${r.status} your request to join the ${r.tripId.destination} trip`);
     res.json({ message: `Request ${r.status}` });
   } catch (err) { serverError(res, 'Could not answer request')(err); }
 });
@@ -511,11 +646,11 @@ app.use((req, res) => res.status(404).json({ error: 'Route not found' }));
 
 // ---------- Socket.io ----------
 // The client sends its JWT in the handshake; we trust the token, never a client-supplied userId.
-io.use((socket, next) => {
+io.use(async (socket, next) => {
   try {
     const payload = jwt.verify(socket.handshake.auth && socket.handshake.auth.token, JWT_SECRET);
     socket.userId = String(payload.userId);
-    socket.userEmail = payload.email;
+    socket.userName = await nameOf(payload.userId);
     next();
   } catch {
     next(new Error('unauthorized'));
@@ -561,7 +696,7 @@ io.on('connection', (socket) => {
       const saved = await GroupMessage.create({
         destination: dest,
         senderId: socket.userId,
-        senderEmail: socket.userEmail,
+        senderName: socket.userName,
         message: text
       });
       io.to(`dest:${dest}`).emit('receive_group_message', { destination: dest, message: saved });
@@ -574,8 +709,9 @@ io.on('connection', (socket) => {
 
 // ---------- Start ----------
 mongoose.connect(MONGO_URI)
-  .then(() => {
+  .then(async () => {
     console.log('✅ Connected to MongoDB Atlas');
+    await migrateNames();
     server.listen(PORT, '0.0.0.0', () => console.log(`🚀 Server running on port ${PORT}`));
   })
   .catch(err => {
