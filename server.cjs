@@ -642,6 +642,113 @@ app.get('/api/unread-count', auth, async (req, res) => {
   } catch (err) { serverError(res, 'Could not load counts')(err); }
 });
 
+// ---------- Reviews & Badges ----------
+const reviewSchema = new mongoose.Schema({
+  reviewerId: { type: ObjectId, ref: 'User', required: true },
+  targetId: { type: ObjectId, ref: 'User', required: true, index: true },
+  destination: { type: String, default: '' },
+  rating: { type: Number, min: 1, max: 5, required: true },
+  text: { type: String, default: '', maxlength: 500 }
+}, { timestamps: true });
+reviewSchema.index({ reviewerId: 1, targetId: 1 }, { unique: true });  // one review per pair
+const Review = mongoose.model('Review', reviewSchema);
+
+// Trips a person has hosted or been accepted into
+async function tripCount(userId) {
+  const [hosted, joined] = await Promise.all([
+    Trip.countDocuments({ creatorId: userId }),
+    JoinRequest.countDocuments({ requesterId: userId, status: 'accepted' })
+  ]);
+  return hosted + joined;
+}
+
+// Badge ladder. Edit the numbers here to change when badges unlock.
+const TRIP_TIERS = [
+  { key: 'first', name: 'First Trip', need: 1, desc: 'Hosted or joined your first trip.' },
+  { key: 'explorer', name: 'Explorer', need: 3, desc: '3 trips done. Shows an Explorer tag on your profile.' },
+  { key: 'silver', name: 'Silver Traveller', need: 10, desc: '10 trips done. A seasoned travel buddy.' },
+  { key: 'gold', name: 'Gold Nomad', need: 15, desc: '15 trips done. Top tier of the ladder.' }
+];
+
+async function buildBadges(userId) {
+  const [trips, user, agg] = await Promise.all([
+    tripCount(userId),
+    User.findById(userId, 'emailVerified isVerified'),
+    Review.aggregate([{ $match: { targetId: new mongoose.Types.ObjectId(String(userId)) } },
+      { $group: { _id: null, avg: { $avg: '$rating' }, count: { $sum: 1 } } }])
+  ]);
+  const avg = agg[0] ? agg[0].avg : 0, count = agg[0] ? agg[0].count : 0;
+  const badges = TRIP_TIERS.map(t => ({ key: t.key, name: t.name, desc: t.desc, unlocked: trips >= t.need, have: Math.min(trips, t.need), need: t.need }));
+  badges.push({ key: 'trusted', name: 'Trusted Traveller', desc: '3+ reviews with an average of 4.5 or more.', unlocked: count >= 3 && avg >= 4.5, have: Math.min(count, 3), need: 3 });
+  badges.push({ key: 'verified', name: 'Verified', desc: 'Email verified (or approved by admin).', unlocked: !!(user && (user.emailVerified || user.isVerified)), have: 0, need: 0 });
+  const reached = TRIP_TIERS.filter(t => trips >= t.need);
+  const next = TRIP_TIERS.find(t => trips < t.need) || null;
+  return { trips, tier: reached.length ? reached[reached.length - 1].name : 'New Traveller',
+    next: next ? { name: next.name, tripsToGo: next.need - trips } : null,
+    rating: { avg: Math.round(avg * 10) / 10, count }, badges };
+}
+
+app.get('/api/badges/:id', auth, async (req, res) => {
+  try { res.json(await buildBadges(req.params.id)); }
+  catch (err) { serverError(res, 'Could not load badges')(err); }
+});
+
+app.get('/api/reviews/:id', auth, async (req, res) => {
+  try {
+    const list = await Review.find({ targetId: req.params.id }).sort({ createdAt: -1 }).limit(30)
+      .populate('reviewerId', 'displayName hasPhoto');
+    const reviews = list.filter(r => r.reviewerId).map(r => ({ _id: r._id, reviewer: pub(r.reviewerId),
+      destination: r.destination, rating: r.rating, text: r.text, createdAt: r.createdAt }));
+    const avg = reviews.length ? reviews.reduce((s, r) => s + r.rating, 0) / reviews.length : 0;
+    res.json({ avg: Math.round(avg * 10) / 10, count: reviews.length, reviews });
+  } catch (err) { serverError(res, 'Could not load reviews')(err); }
+});
+
+// You can only review someone you actually travelled with (an accepted join request between you two)
+app.post('/api/reviews', auth, limit(30), async (req, res) => {
+  try {
+    const { userId, text } = req.body || {};
+    const rating = Math.round(Number(req.body && req.body.rating));
+    if (!mongoose.isValidObjectId(userId)) return res.status(400).json({ error: 'Invalid user' });
+    if (String(userId) === String(req.userId)) return res.status(400).json({ error: 'You cannot review yourself' });
+    if (!(rating >= 1 && rating <= 5)) return res.status(400).json({ error: 'Pick a rating from 1 to 5 stars' });
+    const jr = await JoinRequest.findOne({ status: 'accepted', $or: [
+      { requesterId: req.userId, ownerId: userId }, { requesterId: userId, ownerId: req.userId }] })
+      .sort({ updatedAt: -1 }).populate('tripId', 'destination');
+    if (!jr) return res.status(403).json({ error: 'You can review someone after you have an accepted trip together' });
+    const clean = String(text || '').trim().slice(0, 500);
+    await Review.findOneAndUpdate({ reviewerId: req.userId, targetId: userId },
+      { rating, text: clean, destination: (jr.tripId && jr.tripId.destination) || '' },
+      { upsert: true, new: true, setDefaultsOnInsert: true });
+    await notify(userId, 'review', `${await nameOf(req.userId)} rated you ${rating}★`);
+    res.json({ message: 'Review saved. Thanks!' });
+  } catch (err) { serverError(res, 'Could not save review')(err); }
+});
+
+app.get('/api/notifications', auth, async (req, res) => {
+  try {
+    res.json(await Notification.find({ userId: req.userId }).sort({ createdAt: -1 }).limit(30));
+  } catch (err) { serverError(res, 'Could not load notifications')(err); }
+});
+
+app.post('/api/notifications/read', auth, async (req, res) => {
+  try {
+    await Notification.updateMany({ userId: req.userId, read: false }, { read: true });
+    res.json({ message: 'ok' });
+  } catch (err) { serverError(res, 'Could not update notifications')(err); }
+});
+
+app.get('/api/unread-count', auth, async (req, res) => {
+  try {
+    const [messages, notifications, requests] = await Promise.all([
+      Message.countDocuments({ receiverId: req.userId, read: false }),
+      Notification.countDocuments({ userId: req.userId, read: false }),
+      JoinRequest.countDocuments({ ownerId: req.userId, status: 'pending' })
+    ]);
+    res.json({ messages, notifications, requests });
+  } catch (err) { serverError(res, 'Could not load counts')(err); }
+});
+
 app.use((req, res) => res.status(404).json({ error: 'Route not found' }));
 
 // ---------- Socket.io ----------
