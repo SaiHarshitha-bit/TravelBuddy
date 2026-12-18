@@ -44,6 +44,10 @@ const User = mongoose.model('User', new mongoose.Schema({
   locationImage: { type: String, default: '/images/default-location.jpg' },
   emergencyContact: { name: String, phone: String },
   blockedUsers: [{ type: ObjectId, ref: 'User' }],
+  hiddenRooms: [String],
+  dest: String, budget: String, state: String, city: String,
+  paused: { type: Boolean, default: false },
+  savedUsers: [{ type: ObjectId }],
   reportedBy: [{ reporterId: { type: ObjectId, ref: 'User' }, reason: String }]
 }));
 
@@ -62,6 +66,10 @@ const Message = mongoose.model('Message', new mongoose.Schema({
   senderId: { type: ObjectId, ref: 'User', required: true },
   receiverId: { type: ObjectId, ref: 'User', required: true },
   read: { type: Boolean, default: false },
+  deletedFor: [{ type: ObjectId }],
+  hasImage: { type: Boolean, default: false },
+  image: { mime: String, data: Buffer },
+  deleted: { type: Boolean, default: false },
   message: { type: String, required: true }
 }, { timestamps: true }));
 
@@ -123,7 +131,8 @@ async function adminOnly(req, res, next) {
 }
 
 const pub = (u) => ({ _id: u._id, name: u.displayName || 'Traveler', hasPhoto: !!u.hasPhoto });
-const me = (u) => ({ _id: u._id, email: u.email, name: u.displayName || 'Traveler', bio: u.bio || '', hasPhoto: !!u.hasPhoto, isAdmin: u.isAdmin });
+const me = (u) => ({ _id: u._id, email: u.email, name: u.displayName || 'Traveler', bio: u.bio || '', hasPhoto: !!u.hasPhoto, isAdmin: u.isAdmin,
+  dest: u.dest || '', budget: u.budget || '', state: u.state || '', city: u.city || '', paused: !!u.paused });
 async function nameOf(id) { const u = await User.findById(id, 'displayName'); return (u && u.displayName) || 'Traveler'; }
 const findByEmail = (e) => User.findOne({ email: { $regex: '^' + String(e || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', $options: 'i' } });
 
@@ -252,6 +261,7 @@ app.post('/api/auth/login', limit(20), async (req, res) => {
     if (user.emailVerified === false) {
       return res.status(403).json({ success: false, needsVerification: true, email: user.email, message: 'Please verify your email first' });
     }
+    if (user.paused) { user.paused = false; await User.updateOne({ _id: user._id }, { paused: false }); } // coming back ends a profile break
     res.json({ success: true, message: 'Login successful', token: signToken(user), user: me(user) });
   } catch (err) { console.error(err); res.status(500).json({ success: false, message: 'Login failed' }); }
 });
@@ -288,7 +298,10 @@ app.put('/api/me', auth, async (req, res) => {
   try {
     const name = String(req.body.name || '').trim().slice(0, 40);
     if (!name) return res.status(400).json({ error: 'Name is required' });
-    const u = await User.findByIdAndUpdate(req.userId, { displayName: name, bio: String(req.body.bio || '').slice(0, 200) }, { new: true });
+    const upd = { displayName: name, bio: String(req.body.bio || '').slice(0, 200) };
+    for (const k of ['dest', 'budget', 'state', 'city']) if (typeof req.body[k] === 'string') upd[k] = req.body[k].trim().slice(0, 80);
+    if (typeof req.body.paused === 'boolean') upd.paused = req.body.paused;
+    const u = await User.findByIdAndUpdate(req.userId, upd, { new: true });
     res.json(me(u));
   } catch (err) { serverError(res, 'Could not update profile')(err); }
 });
@@ -345,14 +358,15 @@ app.post('/api/trips', auth, async (req, res) => {
       interests: (Array.isArray(interests) ? interests : []).map(s => String(s).trim()).filter(Boolean),
       description: description || ''
     });
+    await User.updateOne({ _id: req.userId }, { $pull: { hiddenRooms: trip.destination.toLowerCase().trim() } }); // posting a trip brings its room back
     res.status(201).json(trip);
   } catch (err) { serverError(res, 'Could not create trip')(err); }
 });
 
 app.get('/api/trips', auth, async (req, res) => {
   try {
-    const trips = await Trip.find().sort({ createdAt: -1 }).limit(50).populate('creatorId', 'displayName hasPhoto');
-    res.json(trips.filter(t => t.creatorId).map(t => {
+    const trips = await Trip.find().sort({ createdAt: -1 }).limit(50).populate('creatorId', 'displayName hasPhoto paused');
+    res.json(trips.filter(t => t.creatorId && !t.creatorId.paused).map(t => {
       const o = t.toObject(); o.creator = pub(t.creatorId); o.creatorId = t.creatorId._id; delete o.joinRequests; return o;
     }));
   } catch (err) { serverError(res, 'Could not load trips')(err); }
@@ -419,8 +433,9 @@ app.get('/api/messages/conversation/:id', auth, async (req, res) => {
       $or: [
         { senderId: req.userId, receiverId: other },
         { senderId: other, receiverId: req.userId }
-      ]
-    }).sort({ createdAt: -1 }).limit(200);
+      ],
+      deletedFor: { $ne: req.userId }
+    }).sort({ createdAt: -1 }).limit(200).select('-image');
     await Message.updateMany({ senderId: other, receiverId: req.userId, read: false }, { read: true });
     res.json(msgs.reverse());
   } catch (err) { serverError(res, 'Could not load conversation')(err); }
@@ -429,10 +444,128 @@ app.get('/api/messages/conversation/:id', auth, async (req, res) => {
 // ---------- Group rooms ----------
 const DEFAULT_ROOMS = ['goa', 'manali', 'kerala', 'himachal'];
 
+// ---------- Withdraw a join request ----------
+app.delete('/api/requests/:id', auth, async (req, res) => {
+  try {
+    const r = await JoinRequest.findOne({ _id: req.params.id, requesterId: req.userId }).populate('tripId', 'destination');
+    if (!r) return res.status(404).json({ error: 'Request not found' });
+    if (r.status !== 'pending') return res.status(400).json({ error: 'Only pending requests can be withdrawn' });
+    await JoinRequest.deleteOne({ _id: r._id });
+    if (r.tripId) await notify(r.ownerId, 'request_withdrawn', `${await nameOf(req.userId)} withdrew the request to join your ${r.tripId.destination} trip`);
+    res.json({ message: 'Request withdrawn' });
+  } catch (err) { serverError(res, 'Could not withdraw request')(err); }
+});
+
+// ---------- Remove a trip room from MY list (rooms are shared, so nobody's chat history is erased) ----------
+app.delete('/api/rooms/:destination', auth, async (req, res) => {
+  try {
+    const dest = String(req.params.destination || '').toLowerCase().trim();
+    if (!dest) return res.status(400).json({ error: 'Invalid room' });
+    await User.updateOne({ _id: req.userId }, { $addToSet: { hiddenRooms: dest } });
+    res.json({ message: 'Room removed from your list' });
+  } catch (err) { serverError(res, 'Could not remove room')(err); }
+});
+
+// ---------- Photos in chat ----------
+app.post('/api/messages/photo', auth, limit(30), async (req, res) => {
+  try {
+    const { receiverId } = req.body || {};
+    if (!mongoose.isValidObjectId(receiverId)) return res.status(400).json({ error: 'Invalid user' });
+    const img = parseImage(req.body.image, 400 * 1024);
+    if (!img) return res.status(400).json({ error: 'Photo must be a JPG, PNG or WebP under 400 KB' });
+    const receiver = await User.findById(receiverId, 'blockedUsers');
+    if (!receiver) return res.status(404).json({ error: 'User not found' });
+    if (receiver.blockedUsers.some(id => String(id) === String(req.userId))) return res.status(403).json({ error: 'You cannot message this user' });
+    const saved = await Message.create({ senderId: req.userId, receiverId, message: '\uD83D\uDCF7 Photo', hasImage: true, image: { mime: img.mime, data: img.buf } });
+    const out = saved.toObject(); delete out.image;
+    io.to(`user:${receiverId}`).emit('receive_direct_message', out);
+    res.json(out);
+  } catch (err) { serverError(res, 'Could not send photo')(err); }
+});
+
+app.get('/api/message-photo/:id', auth, async (req, res) => {
+  try {
+    const m = await Message.findById(req.params.id);
+    const me2 = String(req.userId);
+    if (!m || !m.hasImage || !m.image || !m.image.data || (String(m.senderId) !== me2 && String(m.receiverId) !== me2) || (m.deletedFor || []).some(x => String(x) === me2)) {
+      return res.status(404).json({ error: 'Photo not found' });
+    }
+    res.set('Content-Type', m.image.mime); res.set('Cache-Control', 'private, max-age=86400'); res.send(m.image.data);
+  } catch (err) { serverError(res, 'Could not load photo')(err); }
+});
+
+// ---------- Saved shortlist ----------
+app.get('/api/saved', auth, async (req, res) => {
+  try {
+    const u = await User.findById(req.userId, 'savedUsers');
+    res.json({ ids: ((u && u.savedUsers) || []).map(String) });
+  } catch (err) { serverError(res, 'Could not load saved list')(err); }
+});
+app.post('/api/saved/:id', auth, async (req, res) => {
+  try {
+    if (String(req.params.id) === String(req.userId)) return res.status(400).json({ error: 'You cannot save yourself' });
+    if (!(await User.exists({ _id: req.params.id }))) return res.status(404).json({ error: 'User not found' });
+    const u = await User.findById(req.userId, 'savedUsers');
+    const has = (u.savedUsers || []).some(x => String(x) === String(req.params.id));
+    await User.updateOne({ _id: req.userId }, has ? { $pull: { savedUsers: req.params.id } } : { $addToSet: { savedUsers: req.params.id } });
+    res.json({ saved: !has });
+  } catch (err) { serverError(res, 'Could not update saved list')(err); }
+});
+
+// ---------- Delete my account (removes my data) ----------
+app.delete('/api/me', auth, async (req, res) => {
+  try {
+    const id = req.userId;
+    const myTrips = await Trip.find({ creatorId: id }, '_id');
+    await Promise.all([
+      JoinRequest.deleteMany({ $or: [{ requesterId: id }, { ownerId: id }, { tripId: { $in: myTrips.map(t => t._id) } }] }),
+      Trip.deleteMany({ creatorId: id }),
+      Message.deleteMany({ $or: [{ senderId: id }, { receiverId: id }] }),
+      GroupMessage.deleteMany({ senderId: id }),
+      Notification.deleteMany({ userId: id }),
+      Review.deleteMany({ $or: [{ reviewerId: id }, { targetId: id }] }),
+      Post.deleteMany({ creatorId: id }),
+      User.updateMany({}, { $pull: { savedUsers: id, blockedUsers: id } })
+    ]);
+    await User.deleteOne({ _id: id });
+    res.json({ message: 'Account deleted' });
+  } catch (err) { serverError(res, 'Could not delete account')(err); }
+});
+
+// ---------- Delete chat / message ----------
+// scope=me hides it for you only. scope=everyone hides the whole chat for both people,
+// or (for one message) replaces YOUR OWN message with "This message was deleted".
+app.delete('/api/messages/conversation/:id', auth, async (req, res) => {
+  try {
+    const other = req.params.id, scope = req.query.scope === 'everyone' ? 'everyone' : 'me';
+    const who = scope === 'everyone' ? [req.userId, other] : [req.userId];
+    await Message.updateMany({ $or: [
+      { senderId: req.userId, receiverId: other }, { senderId: other, receiverId: req.userId }] },
+      { $addToSet: { deletedFor: { $each: who } } });
+    res.json({ message: 'Chat deleted' });
+  } catch (err) { serverError(res, 'Could not delete chat')(err); }
+});
+
+app.delete('/api/messages/:id', auth, async (req, res) => {
+  try {
+    const m = await Message.findById(req.params.id);
+    const me = String(req.userId);
+    if (!m || (String(m.senderId) !== me && String(m.receiverId) !== me)) return res.status(404).json({ error: 'Message not found' });
+    if (req.query.scope === 'everyone') {
+      if (String(m.senderId) !== me) return res.status(403).json({ error: 'You can only delete your own messages for everyone' });
+      m.deleted = true; m.hasImage = false; m.set('image', undefined); m.message = 'This message was deleted'; await m.save();
+    } else {
+      await Message.updateOne({ _id: m._id }, { $addToSet: { deletedFor: req.userId } });
+    }
+    res.json({ message: 'Message deleted' });
+  } catch (err) { serverError(res, 'Could not delete message')(err); }
+});
+
 app.get('/api/rooms', auth, async (req, res) => {
   try {
-    const dests = await Trip.distinct('destination');
-    const set = new Set([...DEFAULT_ROOMS, ...dests.map(d => d.toLowerCase().trim())]);
+    const [dests, meDoc] = await Promise.all([Trip.distinct('destination'), User.findById(req.userId, 'hiddenRooms')]);
+    const hidden = new Set((meDoc && meDoc.hiddenRooms) || []);
+    const set = new Set([...DEFAULT_ROOMS, ...dests.map(d => d.toLowerCase().trim())].filter(d => !hidden.has(d)));
     res.json([...set].map(d => ({
       destination: d,
       name: `${d.charAt(0).toUpperCase()}${d.slice(1)} Trip Room`
@@ -575,7 +708,7 @@ app.put('/api/admin/verify/:id', auth, adminOnly, async (req, res) => {
 app.get('/api/inbox', auth, async (req, res) => {
   try {
     const me = String(req.userId);
-    const msgs = await Message.find({ $or: [{ senderId: me }, { receiverId: me }] }).sort({ createdAt: -1 }).limit(500);
+    const msgs = await Message.find({ $or: [{ senderId: me }, { receiverId: me }], deletedFor: { $ne: me } }).sort({ createdAt: -1 }).limit(500).select('-image');
     const convs = new Map();
     for (const m of msgs) {
       const other = String(m.senderId) === me ? String(m.receiverId) : String(m.senderId);
@@ -616,30 +749,6 @@ app.post('/api/requests/:id/respond', auth, async (req, res) => {
       `${await nameOf(req.userId)} ${r.status} your request to join the ${r.tripId.destination} trip`);
     res.json({ message: `Request ${r.status}` });
   } catch (err) { serverError(res, 'Could not answer request')(err); }
-});
-
-app.get('/api/notifications', auth, async (req, res) => {
-  try {
-    res.json(await Notification.find({ userId: req.userId }).sort({ createdAt: -1 }).limit(30));
-  } catch (err) { serverError(res, 'Could not load notifications')(err); }
-});
-
-app.post('/api/notifications/read', auth, async (req, res) => {
-  try {
-    await Notification.updateMany({ userId: req.userId, read: false }, { read: true });
-    res.json({ message: 'ok' });
-  } catch (err) { serverError(res, 'Could not update notifications')(err); }
-});
-
-app.get('/api/unread-count', auth, async (req, res) => {
-  try {
-    const [messages, notifications, requests] = await Promise.all([
-      Message.countDocuments({ receiverId: req.userId, read: false }),
-      Notification.countDocuments({ userId: req.userId, read: false }),
-      JoinRequest.countDocuments({ ownerId: req.userId, status: 'pending' })
-    ]);
-    res.json({ messages, notifications, requests });
-  } catch (err) { serverError(res, 'Could not load counts')(err); }
 });
 
 // ---------- Reviews & Badges ----------
