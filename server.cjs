@@ -150,7 +150,7 @@ async function sendEmail(to, subject, html) {
   const r = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST',
     headers: { 'api-key': BREVO_API_KEY, 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ sender: { name: 'TravelBuddy', email: EMAIL_FROM }, to: [{ email: to }], subject, htmlContent: html })
+    body: JSON.stringify({ sender: { name: 'ROMLY', email: EMAIL_FROM }, to: [{ email: to }], subject, htmlContent: html })
   });
   if (!r.ok) throw new Error('Brevo ' + r.status + ' ' + (await r.text()));
 }
@@ -159,7 +159,7 @@ async function issueOtp(user, purpose) {
   user.otp = { hash: await bcrypt.hash(code, 8), expires: new Date(Date.now() + 10 * 60 * 1000), attempts: 0, purpose, sentAt: new Date() };
   await user.save();
   const what = purpose === 'reset' ? 'reset your password' : 'verify your email';
-  await sendEmail(user.email, `Your TravelBuddy code: ${code}`,
+  await sendEmail(user.email, `Your ROMLY code: ${code}`,
     `<p>Use this code to ${what}:</p><h2 style="letter-spacing:4px">${code}</h2><p>It expires in 10 minutes. If you did not request it, ignore this email.</p>`);
 }
 async function checkOtp(user, code, purpose) {
@@ -201,7 +201,7 @@ app.param('id', (req, res, next, id) =>
   mongoose.isValidObjectId(id) ? next() : res.status(400).json({ error: 'Invalid id' }));
 
 // ---------- Basic routes ----------
-app.get('/', (req, res) => res.send('TravelBuddy Startup API is Live!'));
+app.get('/', (req, res) => res.send('ROMLY Startup API is Live!'));
 
 // ---------- Auth ----------
 const rl = new Map();
