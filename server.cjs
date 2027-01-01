@@ -96,6 +96,8 @@ const GroupMessage = mongoose.model('GroupMessage', new mongoose.Schema({
   destination: { type: String, required: true, index: true },
   senderId: { type: ObjectId, ref: 'User', required: true },
   senderName: String,
+  type: { type: String, default: 'text' },
+  data: mongoose.Schema.Types.Mixed,
   message: { type: String, required: true }
 }, { timestamps: true }));
 
@@ -873,7 +875,7 @@ app.get('/api/unread-count', auth, async (req, res) => {
     res.json({ messages, notifications, requests });
   } catch (err) { serverError(res, 'Could not load counts')(err); }
 });
-
+require('./rooms.cjs')(app, io, { auth, User, Trip, GroupMessage });
 app.use((req, res) => res.status(404).json({ error: 'Route not found' }));
 
 // ---------- Socket.io ----------
