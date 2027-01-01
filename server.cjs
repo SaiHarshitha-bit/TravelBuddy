@@ -379,6 +379,7 @@ app.post('/api/trips/:id/join', auth, async (req, res) => {
     if (String(trip.creatorId) === String(req.userId)) {
       return res.status(400).json({ error: 'You cannot join your own trip' });
     }
+    if (await isBlocked(req.userId, trip.creatorId)) return res.status(403).json({ error: 'You cannot join this trip' });
     const exists = await JoinRequest.findOne({ tripId: trip._id, requesterId: req.userId });
     if (exists) return res.json({ message: `You already sent a request (${exists.status})` });
     await JoinRequest.create({ tripId: trip._id, requesterId: req.userId, ownerId: trip.creatorId });
@@ -677,7 +678,22 @@ app.post('/api/safety/block', auth, async (req, res) => {
     res.json({ message: 'User blocked' });
   } catch (err) { serverError(res, 'Could not block user')(err); }
 });
+// ---------- Travellers + blocking ----------
+const isBlocked = async (a, b) => !!(await User.exists({ $or: [
+  { _id: a, blockedUsers: b }, { _id: b, blockedUsers: a }] }));
 
+app.get('/api/travellers', auth, async (req, res) => {
+  try {
+    const mine = await User.findById(req.userId, 'blockedUsers');
+    const users = await User.find({
+      _id: { $ne: req.userId, $nin: (mine && mine.blockedUsers) || [] },
+      blockedUsers: { $ne: req.userId },
+      emailVerified: { $ne: false },
+      paused: { $ne: true }
+    }, 'displayName hasPhoto bio dest budget').sort({ _id: -1 }).limit(30);
+    res.json(users.map(u => ({ ...pub(u), bio: u.bio || '', dest: u.dest || '', budget: u.budget || '' })));
+  } catch (err) { serverError(res, 'Could not load travellers')(err); }
+});
 // ---------- Admin ----------
 app.get('/api/admin/reports', auth, adminOnly, async (req, res) => {
   try {
@@ -883,7 +899,7 @@ io.on('connection', (socket) => {
     if (dest) socket.join(`dest:${dest}`);
   });
 
-  socket.on('send_direct_message', async ({ receiverId, message } = {}) => {
+    socket.on('send_direct_message', async ({ receiverId, message } = {}) => {
     try {
       const text = String(message || '').trim().slice(0, 2000);
       if (!text || !mongoose.isValidObjectId(receiverId)) {
@@ -894,6 +910,10 @@ io.on('connection', (socket) => {
       if (receiver.blockedUsers.some(id => String(id) === socket.userId)) {
         return socket.emit('error_message', { message: 'You cannot message this user' });
       }
+      // NEW: blocking works both ways
+      if (await isBlocked(socket.userId, receiverId)) {
+        return socket.emit('error_message', { message: 'You cannot message this user' });
+      }
       const saved = await Message.create({ senderId: socket.userId, receiverId, message: text });
       io.to(`user:${receiverId}`).emit('receive_direct_message', saved);
       socket.emit('message_sent_success', saved);
@@ -902,7 +922,6 @@ io.on('connection', (socket) => {
       socket.emit('error_message', { message: 'Could not send message' });
     }
   });
-
   socket.on('send_group_message', async ({ destination, message } = {}) => {
     try {
       const dest = String(destination || '').toLowerCase().trim();
