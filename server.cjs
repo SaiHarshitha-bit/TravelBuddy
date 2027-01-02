@@ -582,7 +582,7 @@ app.get('/api/rooms', auth, async (req, res) => {
 app.get('/api/rooms/:destination/history', auth, async (req, res) => {
   try {
     const dest = req.params.destination.toLowerCase().trim();
-        if (!(await GroupMessage.exists({ destination: dest, senderId: req.userId }))) return res.status(403).json({ error: 'Join the room first' });
+    if (!(await GroupMessage.exists({ destination: dest, senderId: req.userId }))) return res.status(403).json({ error: 'Join the room first' });
     const msgs = await GroupMessage.find({ destination: dest }).sort({ createdAt: -1 }).limit(100);
     res.json(msgs.reverse());
   } catch (err) { serverError(res, 'Could not load room history')(err); }
@@ -784,47 +784,6 @@ const reviewSchema = new mongoose.Schema({
 reviewSchema.index({ reviewerId: 1, targetId: 1 }, { unique: true });  // one review per pair
 const Review = mongoose.model('Review', reviewSchema);
 
-// Trips a person has hosted or been accepted into
-async function tripCount(userId) {
-  const [hosted, joined] = await Promise.all([
-    Trip.countDocuments({ creatorId: userId }),
-    JoinRequest.countDocuments({ requesterId: userId, status: 'accepted' })
-  ]);
-  return hosted + joined;
-}
-
-// Badge ladder. Edit the numbers here to change when badges unlock.
-const TRIP_TIERS = [
-  { key: 'first', name: 'First Trip', need: 1, desc: 'Hosted or joined your first trip.' },
-  { key: 'explorer', name: 'Explorer', need: 3, desc: '3 trips done. Shows an Explorer tag on your profile.' },
-  { key: 'silver', name: 'Silver Traveller', need: 10, desc: '10 trips done. A seasoned travel buddy.' },
-  { key: 'gold', name: 'Gold Nomad', need: 15, desc: '15 trips done. Top tier of the ladder.' }
-];
-
-async function buildBadges(userId) {
-  const [trips, user, agg] = await Promise.all([
-    tripCount(userId),
-    User.findById(userId, 'emailVerified isVerified'),
-    Review.aggregate([{ $match: { targetId: new mongoose.Types.ObjectId(String(userId)) } },
-      { $group: { _id: null, avg: { $avg: '$rating' }, count: { $sum: 1 } } }])
-  ]);
-  const avg = agg[0] ? agg[0].avg : 0, count = agg[0] ? agg[0].count : 0;
-  const badges = TRIP_TIERS.map(t => ({ key: t.key, name: t.name, desc: t.desc, unlocked: trips >= t.need, have: Math.min(trips, t.need), need: t.need }));
-  badges.push({ key: 'trusted', name: 'Trusted Traveller', desc: '3+ reviews with an average of 4.5 or more.', unlocked: count >= 3 && avg >= 4.5, have: Math.min(count, 3), need: 3 });
-  badges.push({ key: 'verified', name: 'Verified', desc: 'Email verified (or approved by admin).', unlocked: !!(user && (user.emailVerified || user.isVerified)), have: 0, need: 0 });
-  const reached = TRIP_TIERS.filter(t => trips >= t.need);
-  const next = TRIP_TIERS.find(t => trips < t.need) || null;
-  return { trips, tier: reached.length ? reached[reached.length - 1].name : 'New Traveller',
-    next: next ? { name: next.name, tripsToGo: next.need - trips } : null,
-    rating: { avg: Math.round(avg * 10) / 10, count }, badges };
-}
-
-app.get('/api/badges/:id', auth, async (req, res) => {
-  try { res.json(await buildBadges(req.params.id)); }
-  catch (err) { serverError(res, 'Could not load badges')(err); }
-});
-const Review = mongoose.model('Review', reviewSchema);
-
 require('./badges.cjs')(app, { auth, adminOnly, limit, mongoose, User, Trip, JoinRequest, Review, notify });
 
 app.get('/api/reviews/:id', auth, async (req, res) => {
@@ -934,11 +893,11 @@ io.on('connection', (socket) => {
     }
   });
   socket.on('send_group_message', async ({ destination, message } = {}) => {
-          if (!(await GroupMessage.exists({ destination: dest, senderId: socket.userId }))) return socket.emit('error_message', { message: 'Join the room first' });
     try {
       const dest = String(destination || '').toLowerCase().trim();
       const text = String(message || '').trim().slice(0, 2000);
       if (!dest || !text) return;
+      if (!(await GroupMessage.exists({ destination: dest, senderId: socket.userId }))) return socket.emit('error_message', { message: 'Join the room first' });
       socket.join(`dest:${dest}`);
       const saved = await GroupMessage.create({
         destination: dest,
