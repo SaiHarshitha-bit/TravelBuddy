@@ -32,6 +32,7 @@ module.exports = (app, io, { auth, User, Trip, GroupMessage }) => {
   app.get('/api/rooms/:destination/info', auth, async (req, res) => {
     try {
       const d = room(req.params.destination);
+      if (!(await GroupMessage.exists({ destination: d, senderId: req.userId }))) return res.status(403).json({ error: 'Join the room first' });
       const trips = (await Trip.find()).filter(t => room(t.destination) === d);
       const ids = [...new Set([...await memberIds(d), String(req.userId)])];
       const users = await User.find({ _id: { $in: ids } }, 'displayName');
@@ -60,14 +61,18 @@ module.exports = (app, io, { auth, User, Trip, GroupMessage }) => {
   app.post('/api/rooms/:destination/items', auth, async (req, res) => {
     try {
       const d = room(req.params.destination), { type, data = {} } = req.body;
+      if (!(await GroupMessage.exists({ destination: d, senderId: req.userId }))) return res.status(403).json({ error: 'Join the room first' });
       const n = await nameOf(req.userId);
       let text, body, notice;
       if (type === 'expense') {
         const amount = Number(data.amount), title = clean(data.title);
-        const split = [...new Set([...await memberIds(d), String(req.userId)])];
-        if (!title || !(amount > 0 && amount < 1e7) || !split.includes(String(data.paidBy))) return res.status(400).json({ error: 'Check the title, amount and payer' });
-        body = { title, amount, paidBy: String(data.paidBy), paidName: await nameOf(data.paidBy), split };
+        const members = [...new Set([...await memberIds(d), String(req.userId)])];
+        const members = [...new Set([...await memberIds(d), String(req.userId)])];
         text = title; notice = `${n} added expense ₹${amount}`;
+        const members = [...new Set([...await memberIds(d), String(req.userId)])];
+        const split = [...new Set((Array.isArray(data.split) ? data.split : members).map(String))].filter(id => members.includes(id));
+        if (!title || !(amount > 0 && amount < 1e7) || !split.length || !members.includes(String(data.paidBy))) return res.status(400).json({ error: 'Check the title, amount, payer and members' });
+        body = { title, amount, paidBy: String(data.paidBy), paidName: await nameOf(data.paidBy), split };
       } else if (type === 'poll') {
         const options = (data.options || []).map(o => clean(o, 40)).filter(Boolean).slice(0, 4);
         text = clean(data.question);
@@ -91,6 +96,7 @@ module.exports = (app, io, { auth, User, Trip, GroupMessage }) => {
   app.post('/api/rooms/items/:id/act', auth, async (req, res) => {
     try {
       const m = await GroupMessage.findById(req.params.id), k = Number(req.body.index);
+      if (m && !(await GroupMessage.exists({ destination: m.destination, senderId: req.userId }))) return res.status(403).json({ error: 'Join the room first' });
       if (m && m.type === 'poll' && m.data.options[k] !== undefined) {
         m.data = { ...m.data, votes: { ...m.data.votes, [req.userId]: k } };
       } else if (m && m.type === 'checklist' && m.data.items[k]) {
