@@ -59,6 +59,8 @@ const Trip = mongoose.model('Trip', new mongoose.Schema({
   genderPreference: { type: String, default: 'any' },
   interests: [String],
   description: { type: String, default: '' },
+  status: { type: String, default: 'open' },
+  confirmedBy: [{ type: ObjectId, ref: 'User' }],
   joinRequests: [{ type: ObjectId, ref: 'User' }]
 }, { timestamps: true }));
 
@@ -128,6 +130,8 @@ function auth(req, res, next) {
 
 async function adminOnly(req, res, next) {
   const u = await User.findById(req.userId, 'isAdmin');
+    isAdmin: { type: Boolean, default: false },
+    badgeRequests: [{ _id: false, key: String, status: String }],
   if (!u || !u.isAdmin) return res.status(403).json({ error: 'Admin only' });
   next();
 }
@@ -579,6 +583,7 @@ app.get('/api/rooms', auth, async (req, res) => {
 app.get('/api/rooms/:destination/history', auth, async (req, res) => {
   try {
     const dest = req.params.destination.toLowerCase().trim();
+        if (!(await GroupMessage.exists({ destination: dest, senderId: req.userId }))) return res.status(403).json({ error: 'Join the room first' });
     const msgs = await GroupMessage.find({ destination: dest }).sort({ createdAt: -1 }).limit(100);
     res.json(msgs.reverse());
   } catch (err) { serverError(res, 'Could not load room history')(err); }
@@ -819,6 +824,9 @@ app.get('/api/badges/:id', auth, async (req, res) => {
   try { res.json(await buildBadges(req.params.id)); }
   catch (err) { serverError(res, 'Could not load badges')(err); }
 });
+const Review = mongoose.model('Review', reviewSchema);
+
+require('./badges.cjs')(app, { auth, adminOnly, limit, mongoose, User, Trip, JoinRequest, Review, notify });
 
 app.get('/api/reviews/:id', auth, async (req, res) => {
   try {
@@ -895,11 +903,13 @@ io.on('connection', (socket) => {
   socket.join(`user:${socket.userId}`);
 
   socket.on('register_user', () => {}); // kept so the existing client emit is harmless
-
-  socket.on('join_destination_room', ({ destination } = {}) => {
-    const dest = String(destination || '').toLowerCase().trim();
-    if (dest) socket.join(`dest:${dest}`);
+  socket.on('join_destination_room', async ({ destination } = {}) => {
+    try {
+      const dest = String(destination || '').toLowerCase().trim();
+      if (dest && await GroupMessage.exists({ destination: dest, senderId: socket.userId })) socket.join(`dest:${dest}`);
+    } catch (err) { console.error(err); }
   });
+  
 
     socket.on('send_direct_message', async ({ receiverId, message } = {}) => {
     try {
@@ -925,6 +935,7 @@ io.on('connection', (socket) => {
     }
   });
   socket.on('send_group_message', async ({ destination, message } = {}) => {
+          if (!(await GroupMessage.exists({ destination: dest, senderId: socket.userId }))) return socket.emit('error_message', { message: 'Join the room first' });
     try {
       const dest = String(destination || '').toLowerCase().trim();
       const text = String(message || '').trim().slice(0, 2000);
