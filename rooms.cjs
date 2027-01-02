@@ -66,8 +66,6 @@ module.exports = (app, io, { auth, User, Trip, GroupMessage }) => {
       let text, body, notice;
       if (type === 'expense') {
         const amount = Number(data.amount), title = clean(data.title);
-        const members = [...new Set([...await memberIds(d), String(req.userId)])];
-        const members = [...new Set([...await memberIds(d), String(req.userId)])];
         text = title; notice = `${n} added expense ₹${amount}`;
         const members = [...new Set([...await memberIds(d), String(req.userId)])];
         const split = [...new Set((Array.isArray(data.split) ? data.split : members).map(String))].filter(id => members.includes(id));
