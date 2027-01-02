@@ -38,6 +38,7 @@ const User = mongoose.model('User', new mongoose.Schema({
   otp: { hash: String, expires: Date, attempts: Number, purpose: String, sentAt: Date },
   password: { type: String, required: true },
   isAdmin: { type: Boolean, default: false },
+  badgeRequests: [{ _id: false, key: String, status: String }],
   isVerified: { type: Boolean, default: false },
   reputationScore: { type: Number, default: 5 },
   avatar: { type: String, default: '/images/default-avatar.png' },
@@ -127,14 +128,12 @@ function auth(req, res, next) {
     res.status(401).json({ error: 'Invalid or missing token', message: 'Please log in again' });
   }
 }
-
 async function adminOnly(req, res, next) {
   const u = await User.findById(req.userId, 'isAdmin');
-    isAdmin: { type: Boolean, default: false },
-    badgeRequests: [{ _id: false, key: String, status: String }],
   if (!u || !u.isAdmin) return res.status(403).json({ error: 'Admin only' });
   next();
 }
+
 
 const pub = (u) => ({ _id: u._id, name: u.displayName || 'Traveler', hasPhoto: !!u.hasPhoto });
 const me = (u) => ({ _id: u._id, email: u.email, name: u.displayName || 'Traveler', bio: u.bio || '', hasPhoto: !!u.hasPhoto, isAdmin: u.isAdmin,
